@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "Integration tests fail on a broken fixture instead of propagating errors."
+)]
+
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;

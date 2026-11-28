@@ -303,7 +303,7 @@ fn validate_ascii_uri_identity(uri: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_uri_path_text(input: &[u8], allow_slash: bool) -> Result<()> {
+const fn validate_uri_path_text(input: &[u8], allow_slash: bool) -> Result<()> {
     let mut i = 0;
     while i < input.len() {
         if input[i] == b'%' {
@@ -327,7 +327,7 @@ fn validate_uri_path_text(input: &[u8], allow_slash: bool) -> Result<()> {
     Ok(())
 }
 
-fn validate_percent_escapes(input: &[u8]) -> Result<()> {
+const fn validate_percent_escapes(input: &[u8]) -> Result<()> {
     let mut i = 0;
     while i < input.len() {
         if input[i] == b'%' {
@@ -351,30 +351,45 @@ fn percent_decode_bytes(input: &[u8]) -> Result<Vec<u8>> {
     validate_percent_escapes(input)?;
     let mut output = Vec::with_capacity(input.len());
     let mut i = 0;
-    while i < input.len() {
-        if input[i] == b'%' {
-            let high = hex_value(input[i + 1]).ok_or_else(|| {
-                ThumbnailError::invalid_uri("URI contains an invalid percent escape")
-            })?;
-            let low = hex_value(input[i + 2]).ok_or_else(|| {
-                ThumbnailError::invalid_uri("URI contains an invalid percent escape")
-            })?;
+    while let Some(&byte) = input.get(i) {
+        if byte == b'%' {
+            let high = input
+                .get(i + 1)
+                .copied()
+                .and_then(hex_value)
+                .ok_or_else(|| {
+                    ThumbnailError::invalid_uri("URI contains an invalid percent escape")
+                })?;
+            let low = input
+                .get(i + 2)
+                .copied()
+                .and_then(hex_value)
+                .ok_or_else(|| {
+                    ThumbnailError::invalid_uri("URI contains an invalid percent escape")
+                })?;
             output.push(high << 4 | low);
             i += 3;
         } else {
-            output.push(input[i]);
+            output.push(byte);
             i += 1;
         }
     }
     Ok(output)
 }
 
-fn hex_value(byte: u8) -> Option<u8> {
+const fn hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
+    }
+}
+
+fn hex_digit(value: u8) -> char {
+    match value {
+        0..=9 => char::from(b'0' + value),
+        _ => char::from(b'A' + value - 10),
     }
 }
 
@@ -384,13 +399,15 @@ fn encode_uri_path_bytes(bytes: &[u8], allow_slash: bool) -> String {
         if is_safe_path_byte(byte, allow_slash) {
             encoded.push(char::from(byte));
         } else {
-            encoded.push_str(&format!("%{byte:02X}"));
+            encoded.push('%');
+            encoded.push(hex_digit(byte >> 4));
+            encoded.push(hex_digit(byte & 0x0f));
         }
     }
     encoded
 }
 
-fn is_safe_path_byte(byte: u8, allow_slash: bool) -> bool {
+const fn is_safe_path_byte(byte: u8, allow_slash: bool) -> bool {
     byte.is_ascii_alphanumeric()
         || (allow_slash && byte == b'/')
         || matches!(

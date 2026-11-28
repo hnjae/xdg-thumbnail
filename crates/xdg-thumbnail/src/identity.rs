@@ -39,7 +39,7 @@ impl UnixMtimeSeconds {
             ));
         }
         Ok(Self {
-            seconds: seconds as u64,
+            seconds: seconds.unsigned_abs(),
         })
     }
 
@@ -49,9 +49,11 @@ impl UnixMtimeSeconds {
     ///
     /// Returns an error when `time` is before the Unix epoch.
     pub fn from_system_time(time: SystemTime) -> Result<Self> {
-        let duration = time
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| ThumbnailError::invalid_metadata("mtime is before the Unix epoch"))?;
+        let Ok(duration) = time.duration_since(UNIX_EPOCH) else {
+            return Err(ThumbnailError::invalid_metadata(
+                "mtime is before the Unix epoch",
+            ));
+        };
         Ok(Self {
             seconds: duration.as_secs(),
         })
@@ -114,7 +116,7 @@ pub struct PersonalOriginalIdentity {
 impl PersonalOriginalIdentity {
     /// Creates an original identity from caller-confirmed facts without a MIME type.
     #[must_use]
-    pub fn new(uri: PersonalOriginalUri, mtime: UnixMtimeSeconds) -> Self {
+    pub const fn new(uri: PersonalOriginalUri, mtime: UnixMtimeSeconds) -> Self {
         Self {
             uri,
             mtime,
@@ -125,7 +127,7 @@ impl PersonalOriginalIdentity {
 
     /// Adds the original byte size.
     #[must_use]
-    pub fn with_original_byte_size(mut self, size: u64) -> Self {
+    pub const fn with_original_byte_size(mut self, size: u64) -> Self {
         self.original_byte_size = Some(size);
         self
     }
@@ -144,7 +146,7 @@ impl PersonalOriginalIdentity {
 
     /// Returns the canonical personal-cache URI.
     #[must_use]
-    pub fn uri(&self) -> &PersonalOriginalUri {
+    pub const fn uri(&self) -> &PersonalOriginalUri {
         &self.uri
     }
 
@@ -179,7 +181,7 @@ impl ReadablePersonalOriginalIdentity {
     /// This performs no I/O. Callers use it to attest that the supplied identity describes an
     /// original that was readable through their chosen storage backend.
     #[must_use]
-    pub fn assume_readable(identity: PersonalOriginalIdentity) -> Self {
+    pub const fn assume_readable(identity: PersonalOriginalIdentity) -> Self {
         Self { identity }
     }
 

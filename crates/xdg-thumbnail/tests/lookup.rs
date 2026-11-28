@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "Integration tests fail on a broken fixture instead of propagating errors."
+)]
+
 use std::collections::BTreeMap;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -213,7 +219,7 @@ fn personal_thumbnail_lookup_matches_exhaustively() {
         PersonalThumbnailLookup::Valid(()) => "valid",
         PersonalThumbnailLookup::Missing => "missing",
         PersonalThumbnailLookup::Invalid(problems) => {
-            assert!(problems.is_empty());
+            assert_eq!(problems, []);
             "invalid"
         }
     };
@@ -578,7 +584,7 @@ fn assert_unreadable_lookup<T: std::fmt::Debug>(lookup: PersonalThumbnailLookup<
     }
 }
 
-fn metadata_problem(
+const fn metadata_problem(
     key: ThumbnailMetadataKey,
     kind: ThumbnailMetadataProblemKind,
 ) -> CacheEntryProblem {

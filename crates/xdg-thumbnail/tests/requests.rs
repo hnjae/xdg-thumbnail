@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::unimplemented,
+    clippy::too_many_lines,
+    reason = "Integration tests fail on a broken fixture instead of propagating errors, and one fixture builds its request set in place."
+)]
+
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -269,7 +276,7 @@ fn personal_raw_install_request_matches_borrowed_install_and_normalizes() {
     assert_eq!(image_parts.height, height);
     assert_eq!(image_parts.stride, stride as usize);
     assert_eq!(image_parts.format, RawThumbnailPixelFormat::Rgb8);
-    assert_eq!(image_parts.pixels, pixels.clone());
+    assert_eq!(image_parts.pixels, pixels);
     let request = PersonalThumbnailRawInstallRequest::new(
         root.clone(),
         original.clone(),
@@ -311,7 +318,7 @@ fn personal_raw_install_request_matches_borrowed_install_and_normalizes() {
     );
     let request_path = run_blocking_style(move || path_request.install_path()).unwrap();
     assert_eq!(request_path.path(), request_install.path());
-    assert_eq!(request_path.clone().into_path_buf(), request_install.path());
+    assert_eq!(request_path.into_path_buf(), request_install.path());
 
     let parsed = ParsedThumbnailPng::parse(request_install.png_bytes()).unwrap();
     assert_eq!(parsed.width(), 128);
@@ -402,10 +409,7 @@ fn failure_entry_inspection_request_matches_borrowed_inspection() {
 
     let entries = run_blocking_style(move || request.inspect()).unwrap();
     assert_eq!(entries.len(), 1);
-    assert_eq!(
-        entries[0].namespace(),
-        &CacheNamespace::Failure(namespace.clone())
-    );
+    assert_eq!(entries[0].namespace(), &CacheNamespace::Failure(namespace));
 }
 
 #[test]
@@ -574,7 +578,7 @@ fn materialization_requests_match_borrowed_api_and_expose_parts() {
     assert_eq!(parts.original, original);
     assert_eq!(parts.size, ThumbnailSize::Normal);
 
-    let request_materialized = request.clone().materialize_path().unwrap();
+    let request_materialized = request.materialize_path().unwrap();
     let target_path = match &request_materialized {
         PersonalThumbnailLookup::Valid(entry) => entry.target_path().to_owned(),
         other => panic!("expected request materialization to write target, got {other:?}"),
@@ -644,7 +648,7 @@ fn shared_to_personal_materialization_request_matches_borrowed_api_and_exposes_p
     assert_eq!(parts.size, ThumbnailSize::Normal);
 
     assert_eq!(
-        request.clone().materialize_path().unwrap(),
+        request.materialize_path().unwrap(),
         personal
             .materialize_shared_thumbnail_returning_path(&shared, facts, ThumbnailSize::Normal)
             .unwrap()

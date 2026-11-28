@@ -910,6 +910,10 @@ impl SharedRepositoryContext {
     ///
     /// Returns an error when a selected shared thumbnail cannot be inspected due to unexpected
     /// filesystem I/O.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "The shared inspection surface mirrors `PersonalCacheRoot::inspect_thumbnails`, which fails on unexpected I/O."
+    )]
     pub fn inspect_thumbnails(
         &self,
         sizes: &[ThumbnailSize],
@@ -917,7 +921,7 @@ impl SharedRepositoryContext {
     ) -> Result<Vec<SharedCacheEntryInspection>> {
         let mut inspections = Vec::new();
         for &size in sizes {
-            if let Some(inspection) = self.inspect_thumbnail(size, original)? {
+            if let Some(inspection) = self.inspect_thumbnail(size, original) {
                 inspections.push(inspection);
             }
         }
@@ -950,15 +954,14 @@ impl SharedRepositoryContext {
                 }))
             }
             SharedValidationOutcome::MetadataIncomplete => {
+                let parsed = ParsedThumbnailPng::parse(&bytes)?;
                 if original_facts.metadata_policy()
                     == SharedThumbnailMetadataPolicy::RequireComplete
                 {
-                    let parsed = ParsedThumbnailPng::parse(&bytes)?;
                     Ok(SharedThumbnailLookup::Invalid(
                         missing_required_shared_metadata_problems(parsed.metadata()),
                     ))
                 } else {
-                    let parsed = ParsedThumbnailPng::parse(&bytes)?;
                     Ok(SharedThumbnailLookup::MetadataIncomplete(
                         ValidatedSharedEntry {
                             path,
@@ -981,13 +984,13 @@ impl SharedRepositoryContext {
         &self,
         size: ThumbnailSize,
         original: SharedOriginalMetadata,
-    ) -> Result<Option<SharedCacheEntryInspection>> {
+    ) -> Option<SharedCacheEntryInspection> {
         let path = self.cache_entry_path(size);
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
             Err(_) => {
-                return Ok(Some(SharedCacheEntryInspection {
+                return Some(SharedCacheEntryInspection {
                     outcome: SharedCacheEntryOutcome::Invalid(vec![
                         CacheEntryProblem::UnreadableEntry,
                     ]),
@@ -996,12 +999,12 @@ impl SharedRepositoryContext {
                     size,
                     path,
                     metadata: None,
-                }));
+                });
             }
         };
 
         if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Ok(Some(SharedCacheEntryInspection {
+            return Some(SharedCacheEntryInspection {
                 outcome: SharedCacheEntryOutcome::Invalid(vec![CacheEntryProblem::UnreadableEntry]),
                 shared_uri: self.shared_uri().clone(),
                 timestamps: thumbnail_timestamps_from_metadata(
@@ -1011,38 +1014,33 @@ impl SharedRepositoryContext {
                 size,
                 path,
                 metadata: None,
-            }));
+            });
         }
 
         let (read_result, preservation) = read_thumbnail_for_inspection(&path);
         let timestamps = thumbnail_timestamps_from_metadata(&metadata, preservation);
-        let bytes = match read_result {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                return Ok(Some(SharedCacheEntryInspection {
-                    outcome: SharedCacheEntryOutcome::Invalid(vec![
-                        CacheEntryProblem::UnreadableEntry,
-                    ]),
-                    shared_uri: self.shared_uri().clone(),
-                    timestamps,
-                    size,
-                    path,
-                    metadata: None,
-                }));
-            }
+        let Ok(bytes) = read_result else {
+            return Some(SharedCacheEntryInspection {
+                outcome: SharedCacheEntryOutcome::Invalid(vec![CacheEntryProblem::UnreadableEntry]),
+                shared_uri: self.shared_uri().clone(),
+                timestamps,
+                size,
+                path,
+                metadata: None,
+            });
         };
 
         let parsed = ParsedThumbnailPng::parse(&bytes).ok();
         let outcome =
             shared_cache_entry_outcome(validate_shared_thumbnail(&bytes, self, original, size));
-        Ok(Some(SharedCacheEntryInspection {
+        Some(SharedCacheEntryInspection {
             outcome,
             shared_uri: self.shared_uri().clone(),
             timestamps,
             size,
             path,
             metadata: parsed.map(ParsedThumbnailPng::into_metadata),
-        }))
+        })
     }
 }
 
@@ -1085,7 +1083,7 @@ pub struct PersonalThumbnailLookupRequest {
 impl PersonalThumbnailLookupRequest {
     /// Creates an owned personal-cache lookup request.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         root: PersonalCacheRoot,
         original: ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
@@ -1192,7 +1190,7 @@ pub struct PersonalThumbnailMaterializationRequest {
 impl PersonalThumbnailMaterializationRequest {
     /// Creates an owned personal-cache materialization request.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         root: PersonalCacheRoot,
         original: ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
@@ -1313,7 +1311,7 @@ pub struct PersonalThumbnailInstallRequest {
 impl PersonalThumbnailInstallRequest {
     /// Creates an owned personal-cache install request.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         root: PersonalCacheRoot,
         original: ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
@@ -1398,7 +1396,7 @@ pub struct PersonalThumbnailRawInstallRequest {
 impl PersonalThumbnailRawInstallRequest {
     /// Creates an owned personal-cache raw install request.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         root: PersonalCacheRoot,
         original: ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
@@ -1482,7 +1480,7 @@ pub struct FailureEntryWriteRequest {
 impl FailureEntryWriteRequest {
     /// Creates an owned failure-entry write request.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         root: PersonalCacheRoot,
         original: ReadablePersonalOriginalIdentity,
         namespace: FailureNamespace,
@@ -1559,7 +1557,7 @@ pub struct PersonalThumbnailInspectionRequest {
 impl PersonalThumbnailInspectionRequest {
     /// Creates an owned personal-cache inspection request.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         root: PersonalCacheRoot,
         sizes: Vec<ThumbnailSize>,
         nonstandard_entry_policy: NonstandardEntryPolicy,
@@ -1621,7 +1619,10 @@ pub struct FailureEntryInspectionRequest {
 impl FailureEntryInspectionRequest {
     /// Creates an owned failure-entry inspection request.
     #[must_use]
-    pub fn new(root: PersonalCacheRoot, nonstandard_entry_policy: NonstandardEntryPolicy) -> Self {
+    pub const fn new(
+        root: PersonalCacheRoot,
+        nonstandard_entry_policy: NonstandardEntryPolicy,
+    ) -> Self {
         Self {
             root,
             nonstandard_entry_policy,
@@ -1675,7 +1676,7 @@ pub struct SharedThumbnailLookupRequest {
 impl SharedThumbnailLookupRequest {
     /// Creates an owned shared-repository lookup request.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         context: SharedRepositoryContext,
         original_facts: SharedOriginalFacts,
         size: ThumbnailSize,
@@ -1783,7 +1784,7 @@ pub struct SharedToPersonalThumbnailMaterializationRequest {
 impl SharedToPersonalThumbnailMaterializationRequest {
     /// Creates an owned shared-to-personal materialization request.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         personal_root: PersonalCacheRoot,
         shared_context: SharedRepositoryContext,
         original_facts: SharedOriginalFacts,
@@ -1879,7 +1880,7 @@ pub struct SharedThumbnailInspectionRequest {
 impl SharedThumbnailInspectionRequest {
     /// Creates an owned shared-repository inspection request.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         context: SharedRepositoryContext,
         sizes: Vec<ThumbnailSize>,
         original: SharedOriginalMetadata,
@@ -1962,10 +1963,13 @@ fn read_cache_entry_no_follow(path: &Path, context: &'static str) -> Result<Cach
     let fd = match rustix::fs::open(path, flags, rustix::fs::Mode::empty()) {
         Ok(fd) => fd,
         Err(rustix::io::Errno::NOENT) => return Ok(CacheEntryRead::Missing),
-        Err(rustix::io::Errno::LOOP | rustix::io::Errno::ISDIR | rustix::io::Errno::NOTDIR) => {
-            return Ok(CacheEntryRead::Unreadable);
-        }
-        Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) => {
+        Err(
+            rustix::io::Errno::LOOP
+            | rustix::io::Errno::ISDIR
+            | rustix::io::Errno::NOTDIR
+            | rustix::io::Errno::ACCESS
+            | rustix::io::Errno::PERM,
+        ) => {
             return Ok(CacheEntryRead::Unreadable);
         }
         Err(source) => {

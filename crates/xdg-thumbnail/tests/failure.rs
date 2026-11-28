@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "Integration tests fail on a broken fixture instead of propagating errors."
+)]
+
 use tempfile::TempDir;
 use xdg_thumbnail::{
     CacheEntryProblem, CacheNamespace, FailureNamespace, ParsedThumbnailPng, PersonalCacheRoot,
@@ -26,7 +31,7 @@ fn writes_deterministic_failure_namespace_entries() {
 
     let expected_path = root.cache_entry_path(
         original.identity().uri(),
-        &CacheNamespace::Failure(namespace.clone()),
+        &CacheNamespace::Failure(namespace),
     );
     assert_eq!(first.path(), expected_path.as_path());
     assert_eq!(first.png_bytes(), second.png_bytes());
@@ -102,7 +107,7 @@ fn reports_stale_failure_entry_metadata() {
     );
 }
 
-fn metadata_problem(
+const fn metadata_problem(
     key: ThumbnailMetadataKey,
     kind: ThumbnailMetadataProblemKind,
 ) -> CacheEntryProblem {

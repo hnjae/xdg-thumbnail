@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    reason = "Integration tests fail on a broken fixture instead of propagating errors, and one fixture builds its shared lookup in place."
+)]
+
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -539,28 +546,28 @@ fn assert_unreadable_shared_lookup<T: std::fmt::Debug>(lookup: SharedThumbnailLo
     }
 }
 
-fn metadata_problem(
+const fn metadata_problem(
     key: ThumbnailMetadataKey,
     kind: ThumbnailMetadataProblemKind,
 ) -> CacheEntryProblem {
     CacheEntryProblem::Metadata(ThumbnailMetadataProblem::new(key, kind))
 }
 
-fn require_complete_facts() -> SharedOriginalFacts {
+const fn require_complete_facts() -> SharedOriginalFacts {
     SharedOriginalFacts::new(
         SharedThumbnailMetadataPolicy::RequireComplete,
         original_metadata(),
     )
 }
 
-fn allow_incomplete_facts() -> SharedOriginalFacts {
+const fn allow_incomplete_facts() -> SharedOriginalFacts {
     SharedOriginalFacts::new(
         SharedThumbnailMetadataPolicy::AllowIncomplete,
         original_metadata(),
     )
 }
 
-fn original_metadata() -> SharedOriginalMetadata {
+const fn original_metadata() -> SharedOriginalMetadata {
     SharedOriginalMetadata::new()
         .with_mtime(UnixMtimeSeconds::new(42))
         .with_original_byte_size(12)

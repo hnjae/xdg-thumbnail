@@ -193,7 +193,7 @@ pub struct CacheEntryHandle {
 }
 
 impl CacheEntryHandle {
-    pub(crate) fn new(cache_dir: PathBuf, path: PathBuf) -> Self {
+    pub(crate) const fn new(cache_dir: PathBuf, path: PathBuf) -> Self {
         Self { cache_dir, path }
     }
 
@@ -231,7 +231,7 @@ impl PersonalCacheRoot {
             let dir = self.as_path().join(size.directory_name());
             inspect_namespace_dir(
                 &dir,
-                namespace,
+                &namespace,
                 nonstandard_entry_policy,
                 Some(size),
                 &mut inspections,
@@ -257,7 +257,7 @@ impl PersonalCacheRoot {
             Err(source) => {
                 return Err(ThumbnailError::io(
                     "read failure thumbnail directory",
-                    Some(fail_root.clone()),
+                    Some(fail_root),
                     source,
                 ));
             }
@@ -289,7 +289,7 @@ impl PersonalCacheRoot {
             };
             inspect_namespace_dir(
                 &entry.path(),
-                CacheNamespace::Failure(namespace),
+                &CacheNamespace::Failure(namespace),
                 nonstandard_entry_policy,
                 None,
                 &mut inspections,
@@ -301,7 +301,7 @@ impl PersonalCacheRoot {
 
 fn inspect_namespace_dir(
     dir: &Path,
-    namespace: CacheNamespace,
+    namespace: &CacheNamespace,
     nonstandard_entry_policy: NonstandardEntryPolicy,
     successful_size: Option<ThumbnailSize>,
     inspections: &mut Vec<CacheEntryInspection>,
@@ -385,21 +385,16 @@ fn inspect_cache_entry(
     successful_size: Option<ThumbnailSize>,
 ) -> CacheEntryInspection {
     let mut timestamps = thumbnail_timestamps(&path, AccessTimePreservation::NotNeeded);
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(_) => {
-            return CacheEntryInspection {
-                outcome: CacheEntryInspectionOutcome::Invalid(vec![
-                    CacheEntryProblem::UnreadableEntry,
-                ]),
-                original_uri: None,
-                metadata: None,
-                timestamps,
-                namespace,
-                path,
-                handle,
-            };
-        }
+    let Ok(metadata) = fs::symlink_metadata(&path) else {
+        return CacheEntryInspection {
+            outcome: CacheEntryInspectionOutcome::Invalid(vec![CacheEntryProblem::UnreadableEntry]),
+            original_uri: None,
+            metadata: None,
+            timestamps,
+            namespace,
+            path,
+            handle,
+        };
     };
 
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -416,21 +411,16 @@ fn inspect_cache_entry(
 
     let (read_result, preservation) = read_thumbnail_for_inspection(&path);
     timestamps = thumbnail_timestamps_from_metadata(&metadata, preservation);
-    let bytes = match read_result {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return CacheEntryInspection {
-                outcome: CacheEntryInspectionOutcome::Invalid(vec![
-                    CacheEntryProblem::UnreadableEntry,
-                ]),
-                original_uri: None,
-                metadata: None,
-                timestamps,
-                namespace,
-                path,
-                handle,
-            };
-        }
+    let Ok(bytes) = read_result else {
+        return CacheEntryInspection {
+            outcome: CacheEntryInspectionOutcome::Invalid(vec![CacheEntryProblem::UnreadableEntry]),
+            original_uri: None,
+            metadata: None,
+            timestamps,
+            namespace,
+            path,
+            handle,
+        };
     };
 
     let parsed = match ParsedThumbnailPng::parse(&bytes) {
@@ -490,31 +480,26 @@ fn inspect_required_metadata(
     problems: &mut Vec<CacheEntryProblem>,
     metadata: &ThumbnailMetadata,
 ) -> Option<OriginalUriIdentity> {
-    let original_uri = match metadata.thumb_uri() {
+    let mut original_uri = None;
+    match metadata.thumb_uri() {
+        None => push_problem(
+            problems,
+            metadata_problem(
+                ThumbnailMetadataKey::Uri,
+                ThumbnailMetadataProblemKind::MissingRequired,
+            ),
+        ),
         Some(uri) => match PersonalOriginalUri::from_validated_absolute_uri(uri) {
-            Ok(uri) => Some(OriginalUriIdentity::Personal(uri)),
-            Err(_) => {
-                push_problem(
-                    problems,
-                    metadata_problem(
-                        ThumbnailMetadataKey::Uri,
-                        ThumbnailMetadataProblemKind::InvalidSyntax,
-                    ),
-                );
-                None
-            }
-        },
-        None => {
-            push_problem(
+            Ok(uri) => original_uri = Some(OriginalUriIdentity::Personal(uri)),
+            Err(_) => push_problem(
                 problems,
                 metadata_problem(
                     ThumbnailMetadataKey::Uri,
-                    ThumbnailMetadataProblemKind::MissingRequired,
+                    ThumbnailMetadataProblemKind::InvalidSyntax,
                 ),
-            );
-            None
-        }
-    };
+            ),
+        },
+    }
     match metadata.thumb_mtime_result() {
         Ok(Some(_)) => {}
         Ok(None) => push_problem(

@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::unimplemented,
+    clippy::too_many_lines,
+    reason = "Integration tests fail on a broken fixture instead of propagating errors, and one fixture builds its PNG bytes in place."
+)]
+#![expect(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::cast_possible_truncation,
+    reason = "The fixture helper mirrors the PNG chunk byte layout, so the conversion stays explicit."
+)]
+
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -322,7 +335,7 @@ fn shared_validation_allows_incomplete_freshness_metadata_explicitly() {
     );
 }
 
-fn shared_original_metadata() -> SharedOriginalMetadata {
+const fn shared_original_metadata() -> SharedOriginalMetadata {
     SharedOriginalMetadata::new()
         .with_mtime(UnixMtimeSeconds::new(42))
         .with_original_byte_size(12)
@@ -369,7 +382,7 @@ fn assert_personal_invalid_contains(
 ) {
     match outcome {
         PersonalValidationOutcome::Invalid(problems) => {
-            assert!(problems.contains(&problem), "{problems:?}")
+            assert!(problems.contains(&problem), "{problems:?}");
         }
         other => panic!("expected invalid outcome, got {other:?}"),
     }
@@ -378,13 +391,13 @@ fn assert_personal_invalid_contains(
 fn assert_shared_invalid_contains(outcome: SharedValidationOutcome, problem: CacheEntryProblem) {
     match outcome {
         SharedValidationOutcome::Invalid(problems) => {
-            assert!(problems.contains(&problem), "{problems:?}")
+            assert!(problems.contains(&problem), "{problems:?}");
         }
         other => panic!("expected invalid outcome, got {other:?}"),
     }
 }
 
-fn metadata_problem(
+const fn metadata_problem(
     key: ThumbnailMetadataKey,
     kind: ThumbnailMetadataProblemKind,
 ) -> CacheEntryProblem {

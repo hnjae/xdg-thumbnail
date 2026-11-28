@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "Integration tests fail on a broken fixture instead of propagating errors."
+)]
+
 use std::collections::BTreeMap;
 use std::os::unix::fs::symlink;
 
@@ -213,7 +218,7 @@ fn inspection_does_not_follow_symlinked_size_namespace_directories() {
         .inspect_thumbnails(&[ThumbnailSize::Normal], NonstandardEntryPolicy::Exclude)
         .unwrap();
 
-    assert!(entries.is_empty());
+    assert_eq!(entries, []);
 }
 
 #[test]
@@ -285,7 +290,7 @@ fn explicit_personal_cache_entry_handles_remove_computed_entries() {
     assert!(outside.exists());
 }
 
-fn metadata_problem(
+const fn metadata_problem(
     key: ThumbnailMetadataKey,
     kind: ThumbnailMetadataProblemKind,
 ) -> CacheEntryProblem {

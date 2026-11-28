@@ -23,6 +23,10 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "clap maps each command-line flag to its own boolean field"
+)]
 struct Cli {
     #[arg(long, default_value = "30d", value_parser = parse_duration)]
     older_than: Duration,
@@ -200,7 +204,7 @@ fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
-            let _ = error.print();
+            drop(error.print());
             return ExitCode::from(2);
         }
     };
@@ -223,7 +227,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    match run(cli) {
+    match run(&cli) {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
             eprintln!("{message}");
@@ -253,7 +257,7 @@ fn emit_generated_artifact(cli: &Cli) -> std::result::Result<Option<ExitCode>, S
     Ok(None)
 }
 
-fn run(cli: Cli) -> std::result::Result<u8, String> {
+fn run(cli: &Cli) -> std::result::Result<u8, String> {
     let root = PersonalCacheRoot::resolve_from_env().map_err(|error| error.to_string())?;
     let sizes = if cli.size.is_empty() {
         ThumbnailSize::all().to_vec()
@@ -280,11 +284,11 @@ fn run(cli: Cli) -> std::result::Result<u8, String> {
         );
     }
 
-    let classifier = Classifier::new(&cli);
+    let classifier = Classifier::new(cli);
     let mut summary = Summary::default();
     let mut records = Vec::new();
     for entry in entries {
-        let record = evaluate_entry(&root, &cli, &classifier, entry, &mut summary);
+        let record = evaluate_entry(&root, cli, &classifier, entry, &mut summary);
         records.push(record);
     }
 
@@ -302,6 +306,10 @@ fn run(cli: Cli) -> std::result::Result<u8, String> {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the classification table reads as one pass over the entry"
+)]
 fn evaluate_entry(
     _root: &PersonalCacheRoot,
     cli: &Cli,
@@ -515,11 +523,10 @@ fn evaluate_local_file(
         record_nonfatal_error(summary);
         return;
     };
-    let validation = if let Some(size) = successful_size(entry.namespace()) {
-        validate_personal_thumbnail(&bytes, &original, size)
-    } else {
-        validate_personal_failure_entry(&bytes, &original)
-    };
+    let validation = successful_size(entry.namespace()).map_or_else(
+        || validate_personal_failure_entry(&bytes, &original),
+        |size| validate_personal_thumbnail(&bytes, &original, size),
+    );
     match validation {
         PersonalValidationOutcome::FullyVerified => {
             *decision = Decision::Keep;
@@ -530,11 +537,10 @@ fn evaluate_local_file(
         {
             if cli.delete_stale_local && cli.delete {
                 *decision = Decision::Delete;
-                *reason = Some("stale-local-metadata");
             } else {
                 *decision = Decision::Stale;
-                *reason = Some("stale-local-metadata");
             }
+            *reason = Some("stale-local-metadata");
         }
         PersonalValidationOutcome::Invalid(problems)
             if has_metadata_kind(&problems, ThumbnailMetadataProblemKind::InvalidSyntax) =>
@@ -551,10 +557,6 @@ fn evaluate_local_file(
         PersonalValidationOutcome::Invalid(problems) if only_nonconforming(&problems) => {
             *decision = Decision::Skip;
             *reason = first_nonconforming_reason(&problems);
-        }
-        PersonalValidationOutcome::Invalid(_) => {
-            *decision = Decision::Skip;
-            *reason = Some("original-unverifiable");
         }
         _ => {
             *decision = Decision::Skip;
@@ -590,7 +592,7 @@ fn first_nonconforming_reason(problems: &[CacheEntryProblem]) -> Option<&'static
     }
 }
 
-fn record_nonfatal_error(summary: &mut Summary) {
+const fn record_nonfatal_error(summary: &mut Summary) {
     summary.nonfatal_error = true;
     summary.errors += 1;
 }
@@ -667,13 +669,10 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
             record.applied,
             record.reason.unwrap_or("none"),
             record.age_basis,
-            record
-                .error
-                .as_ref()
-                .map_or("none".to_owned(), |error| format!(
-                    "{}:{}",
-                    error.kind, error.message
-                ))
+            record.error.as_ref().map_or_else(
+                || "none".to_owned(),
+                |error| format!("{}:{}", error.kind, error.message)
+            )
         );
     }
     println!(
@@ -700,6 +699,10 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "serializing a plain record struct cannot fail"
+)]
 fn write_jsonl(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisArg) {
     for record in records {
         println!(
@@ -782,40 +785,42 @@ impl Classifier {
     }
 }
 
-fn personal_uri(entry: &CacheEntryInspection) -> Option<&PersonalOriginalUri> {
+const fn personal_uri(entry: &CacheEntryInspection) -> Option<&PersonalOriginalUri> {
     match entry.original_uri() {
         Some(OriginalUriIdentity::Personal(uri)) => Some(uri),
         _ => None,
     }
 }
 
-fn successful_size(namespace: &CacheNamespace) -> Option<ThumbnailSize> {
+const fn successful_size(namespace: &CacheNamespace) -> Option<ThumbnailSize> {
     match namespace {
         CacheNamespace::Size(size) => Some(*size),
-        CacheNamespace::Failure(_) => None,
         _ => None,
     }
 }
 
-fn is_failure_namespace(namespace: &CacheNamespace) -> bool {
+const fn is_failure_namespace(namespace: &CacheNamespace) -> bool {
     matches!(namespace, CacheNamespace::Failure(_))
 }
 
-fn selected_timestamp(entry: &CacheEntryInspection, basis: AgeBasisArg) -> Option<SystemTime> {
+const fn selected_timestamp(
+    entry: &CacheEntryInspection,
+    basis: AgeBasisArg,
+) -> Option<SystemTime> {
     match basis {
         AgeBasisArg::AccessTime => entry.timestamps().accessed_at(),
         AgeBasisArg::ModificationTime => entry.timestamps().modified_at(),
     }
 }
 
-fn age_basis_name(age_basis: AgeBasisArg) -> &'static str {
+const fn age_basis_name(age_basis: AgeBasisArg) -> &'static str {
     match age_basis {
         AgeBasisArg::AccessTime => "access-time",
         AgeBasisArg::ModificationTime => "modification-time",
     }
 }
 
-fn access_preservation_name(value: AccessTimePreservation) -> &'static str {
+const fn access_preservation_name(value: AccessTimePreservation) -> &'static str {
     match value {
         AccessTimePreservation::Preserved => "preserved",
         AccessTimePreservation::NotPreserved => "not-preserved",
@@ -832,6 +837,10 @@ fn system_time_seconds(time: SystemTime) -> Option<i64> {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the non-unix implementation returns `None`"
+)]
 fn path_bytes_b64(path: &Path) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD_NO_PAD.encode(path.as_os_str().as_bytes()))
 }
@@ -862,21 +871,21 @@ fn local_file_uri_to_path(_uri: &str) -> Option<PathBuf> {
 fn percent_decode(input: &[u8]) -> Option<Vec<u8>> {
     let mut output = Vec::with_capacity(input.len());
     let mut i = 0;
-    while i < input.len() {
-        if input[i] == b'%' {
+    while let Some(&byte) = input.get(i) {
+        if byte == b'%' {
             let high = hex_value(*input.get(i + 1)?)?;
             let low = hex_value(*input.get(i + 2)?)?;
             output.push(high << 4 | low);
             i += 3;
         } else {
-            output.push(input[i]);
+            output.push(byte);
             i += 1;
         }
     }
     Some(output)
 }
 
-fn hex_value(byte: u8) -> Option<u8> {
+const fn hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),
@@ -890,9 +899,9 @@ fn parse_duration(input: &str) -> Result<Duration, String> {
         return Err("duration must include a unit suffix".to_owned());
     }
     let (number, unit) = input.split_at(input.len() - 1);
-    let value = number
-        .parse::<u64>()
-        .map_err(|_| "duration must be a positive integer followed by s, m, h, or d".to_owned())?;
+    let value = number.parse::<u64>().map_err(|_error| {
+        "duration must be a positive integer followed by s, m, h, or d".to_owned()
+    })?;
     if value == 0 {
         return Err("duration must be greater than zero".to_owned());
     }

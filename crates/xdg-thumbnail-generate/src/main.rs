@@ -24,6 +24,10 @@ use std::os::unix::fs::PermissionsExt;
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "clap maps each command-line flag to its own boolean field"
+)]
 struct Cli {
     #[arg(long, value_enum)]
     size: Vec<SizeArg>,
@@ -179,7 +183,7 @@ fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
-            let _ = error.print();
+            drop(error.print());
             return ExitCode::from(2);
         }
     };
@@ -193,7 +197,7 @@ fn main() -> ExitCode {
         }
     }
 
-    match run(cli) {
+    match run(&cli) {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
             eprintln!("{message}");
@@ -223,7 +227,7 @@ fn emit_generated_artifact(cli: &Cli) -> std::result::Result<Option<ExitCode>, S
     Ok(None)
 }
 
-fn run(cli: Cli) -> std::result::Result<u8, String> {
+fn run(cli: &Cli) -> std::result::Result<u8, String> {
     let root = PersonalCacheRoot::resolve_from_env().map_err(|error| error.to_string())?;
     let discovery = discover_thumbnailers();
     let thumbnailers = discovery.thumbnailers;
@@ -247,7 +251,7 @@ fn run(cli: Cli) -> std::result::Result<u8, String> {
     for input in &cli.paths {
         let path = resolve_input_path(&cwd, input);
         let context = PlanContext {
-            cli: &cli,
+            cli,
             root: &root,
             thumbnailers: &thumbnailers,
             mime_db: &mime_db,
@@ -275,6 +279,10 @@ fn run(cli: Cli) -> std::result::Result<u8, String> {
     Ok(exit_code)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one decision pass per input keeps the planning table in a single place"
+)]
 fn plan_one(
     context: &PlanContext<'_>,
     path: &Path,
@@ -313,14 +321,10 @@ fn plan_one(
 
     let mime_type = detect_mime_type(context.mime_db, path);
     record.mime_type.clone_from(&mime_type);
-    let original = if let Some(mime_type) = mime_type.as_deref() {
-        match readable_original_for_path(path, Some(mime_type)) {
-            Ok(original) => original,
-            Err(_) => original,
-        }
-    } else {
-        original
-    };
+    let original = mime_type
+        .as_deref()
+        .and_then(|mime_type| readable_original_for_path(path, Some(mime_type)).ok())
+        .unwrap_or(original);
 
     if !cli.force {
         match root.lookup_thumbnail_path(&original, size) {
@@ -354,8 +358,8 @@ fn plan_one(
         matching_invalid_thumbnailers(context.thumbnailers, context.mime_db, &mime_type);
     let Some(thumbnailer) = select_thumbnailer(context.thumbnailers, context.mime_db, &mime_type)
     else {
+        record.decision = "skip";
         if let Some(invalid) = matching_invalid.first() {
-            record.decision = "skip";
             record.reason = "thumbnailer-entry-invalid";
             record.thumbnailer = Some(invalid.filename.clone());
             record.error = Some(ErrorRecord {
@@ -366,7 +370,6 @@ fn plan_one(
                     .unwrap_or_else(|| "thumbnailer entry is invalid".to_owned()),
             });
         } else {
-            record.decision = "skip";
             record.reason = "no-matching-thumbnailer";
         }
         summary.skipped += 1;
@@ -560,6 +563,10 @@ fn write_human(
     );
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "serializing a plain record struct cannot fail"
+)]
 fn write_jsonl(
     records: &[EntryRecord],
     warnings: &[WarningRecord],
@@ -645,11 +652,12 @@ fn readable_original_for_path(
     path: &Path,
     mime_type: Option<&str>,
 ) -> xdg_thumbnail::Result<ReadablePersonalOriginalIdentity> {
-    if let Some(mime_type) = mime_type {
-        ReadablePersonalOriginalIdentity::from_local_path_with_mime_type(path, mime_type)
-    } else {
-        ReadablePersonalOriginalIdentity::from_local_path(path)
-    }
+    mime_type.map_or_else(
+        || ReadablePersonalOriginalIdentity::from_local_path(path),
+        |mime_type| {
+            ReadablePersonalOriginalIdentity::from_local_path_with_mime_type(path, mime_type)
+        },
+    )
 }
 
 #[cfg(not(unix))]
@@ -677,16 +685,11 @@ fn detect_mime_type(mime_db: &xdg_mime::SharedMimeInfo, path: &Path) -> Option<S
 fn original_error_reason(error: &ThumbnailError) -> &'static str {
     match error {
         ThumbnailError::InvalidUriIdentity { .. } => "uri-construction-failed",
-        ThumbnailError::InvalidMetadata { .. } => "original-metadata-unavailable",
-        ThumbnailError::Io {
-            context: "open original for reading",
-            ..
-        } => "input-unreadable",
-        ThumbnailError::Io {
+        ThumbnailError::InvalidMetadata { .. }
+        | ThumbnailError::Io {
             context: "read original metadata" | "read original modification time",
             ..
         } => "original-metadata-unavailable",
-        ThumbnailError::Io { .. } => "input-unreadable",
         _ => "input-unreadable",
     }
 }
@@ -702,8 +705,8 @@ fn installation_error_reason(error: &ThumbnailError) -> &'static str {
         }
         ThumbnailError::Png { .. } => "output-normalization-failed",
         ThumbnailError::InvalidMetadata { .. } => "metadata-write-failed",
-        ThumbnailError::InsecureCacheDirectory { .. } => "permission-setup-failed",
-        ThumbnailError::Io {
+        ThumbnailError::InsecureCacheDirectory { .. }
+        | ThumbnailError::Io {
             context:
                 "create parent thumbnail cache directories"
                 | "create thumbnail cache directory"
@@ -712,7 +715,6 @@ fn installation_error_reason(error: &ThumbnailError) -> &'static str {
                 | "set thumbnail temporary file permissions",
             ..
         } => "permission-setup-failed",
-        ThumbnailError::Io { .. } => "cache-install-failed",
         _ => "cache-install-failed",
     }
 }
@@ -803,10 +805,10 @@ fn parse_thumbnailer(
         }
     }
     let exec = section.attr("Exec").first().map(ToOwned::to_owned);
-    let invalid_message = match exec.as_deref() {
-        Some(exec) => validate_thumbnailer_exec_template(exec).err(),
-        None => Some("thumbnailer entry is missing Exec".to_owned()),
-    };
+    let invalid_message = exec.as_deref().map_or_else(
+        || Some("thumbnailer entry is missing Exec".to_owned()),
+        |exec| validate_thumbnailer_exec_template(exec).err(),
+    );
     Ok(Some(Thumbnailer {
         filename,
         path,
@@ -865,6 +867,10 @@ fn thumbnailer_matches_mime(
     })
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the selector only admits thumbnailers with a valid Exec"
+)]
 fn selected_thumbnailer_exec(thumbnailer: &Thumbnailer) -> &str {
     thumbnailer
         .exec
@@ -886,8 +892,8 @@ fn validate_thumbnailer_exec_template(exec: &str) -> Result<(), String> {
 fn validate_field_codes(word: &str) -> Result<(), String> {
     let bytes = word.as_bytes();
     let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] != b'%' {
+    while let Some(&byte) = bytes.get(index) {
+        if byte != b'%' {
             index += 1;
             continue;
         }
@@ -935,6 +941,10 @@ impl ExecutionError {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the sandbox and non-sandbox runs share one execution path"
+)]
 fn execute_thumbnailer(
     cli: &Cli,
     root: &PersonalCacheRoot,
@@ -968,7 +978,7 @@ fn execute_thumbnailer(
         &exec_output_path,
         size,
     )?;
-    let (program, args) = argv.split_first().ok_or_else(|| {
+    let (program, arguments) = argv.split_first().ok_or_else(|| {
         ExecutionError::new(
             "thumbnailer-entry-invalid",
             "thumbnailer Exec expanded to an empty command",
@@ -999,11 +1009,11 @@ fn execute_thumbnailer(
             .arg(output_dir.path())
             .arg("/tmp");
         add_system_binds(&mut command);
-        command.arg(program_path).args(args);
+        command.arg(program_path).args(arguments);
         command
     } else {
         let mut command = ProcessCommand::new(program);
-        command.args(args);
+        command.args(arguments);
         command
     };
 
@@ -1023,8 +1033,8 @@ fn execute_thumbnailer(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() >= cli.timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
+                drop(child.kill());
+                drop(child.wait());
                 return Err(ExecutionError::with_sandbox(
                     "thumbnailer-timeout",
                     "thumbnailer exceeded configured timeout",
@@ -1033,7 +1043,7 @@ fn execute_thumbnailer(
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(error) => {
-                let _ = child.kill();
+                drop(child.kill());
                 return Err(ExecutionError::with_sandbox(
                     "thumbnailer-exit",
                     error.to_string(),
@@ -1215,7 +1225,9 @@ fn script_interpreter_words(program: &Path) -> Result<Option<Vec<String>>, Execu
             program.display()
         ))
     })?;
-    let buffer = &buffer[..bytes_read];
+    let Some(buffer) = buffer.get(..bytes_read) else {
+        return Ok(None);
+    };
     if !buffer.starts_with(b"#!") {
         return Ok(None);
     }
@@ -1223,7 +1235,10 @@ fn script_interpreter_words(program: &Path) -> Result<Option<Vec<String>>, Execu
         .iter()
         .position(|byte| *byte == b'\n')
         .unwrap_or(buffer.len());
-    let line = String::from_utf8_lossy(&buffer[2..line_end]);
+    let Some(script) = buffer.get(2..line_end) else {
+        return Ok(None);
+    };
+    let line = String::from_utf8_lossy(script);
     let words = shell_words::split(line.trim())
         .unwrap_or_else(|_| line.split_whitespace().map(ToOwned::to_owned).collect());
     Ok(Some(words))
@@ -1271,8 +1286,7 @@ fn env_wrapped_command(program: &Path, args: &[String]) -> Option<PathBuf> {
         return None;
     }
     let mut index = 0;
-    while index < args.len() {
-        let arg = &args[index];
+    while let Some(arg) = args.get(index) {
         if arg == "-" || is_env_assignment(arg) {
             index += 1;
             continue;
@@ -1369,8 +1383,7 @@ fn add_system_binds(command: &mut ProcessCommand) {
 fn thumbnailer_uri(sandbox: SandboxArg, host_uri: &str) -> String {
     if sandbox == SandboxArg::Required {
         PersonalOriginalUri::from_absolute_path_bytes(b"/run/xdg-thumbnail/input")
-            .map(|uri| uri.as_str().to_owned())
-            .unwrap_or_else(|_| host_uri.to_owned())
+            .map_or_else(|_| host_uri.to_owned(), |uri| uri.as_str().to_owned())
     } else {
         host_uri.to_owned()
     }
@@ -1412,9 +1425,9 @@ fn expand_field_codes_platform(
     let mut output = Vec::new();
     let bytes = word.as_bytes();
     let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] != b'%' {
-            output.push(bytes[index]);
+    while let Some(&byte) = bytes.get(index) {
+        if byte != b'%' {
+            output.push(byte);
             index += 1;
             continue;
         }
@@ -1533,7 +1546,7 @@ fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
 
-fn sandbox_name(value: SandboxArg) -> &'static str {
+const fn sandbox_name(value: SandboxArg) -> &'static str {
     match value {
         SandboxArg::Required => "required",
         SandboxArg::Off => "off",
@@ -1541,6 +1554,10 @@ fn sandbox_name(value: SandboxArg) -> &'static str {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the non-unix implementation returns `None`"
+)]
 fn path_bytes_b64(path: &Path) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD_NO_PAD.encode(path.as_os_str().as_bytes()))
 }
@@ -1555,9 +1572,9 @@ fn parse_duration(input: &str) -> Result<Duration, String> {
         return Err("duration must include a unit suffix".to_owned());
     }
     let (number, unit) = input.split_at(input.len() - 1);
-    let value = number
-        .parse::<u64>()
-        .map_err(|_| "duration must be a positive integer followed by s, m, h, or d".to_owned())?;
+    let value = number.parse::<u64>().map_err(|_error| {
+        "duration must be a positive integer followed by s, m, h, or d".to_owned()
+    })?;
     if value == 0 {
         return Err("duration must be greater than zero".to_owned());
     }

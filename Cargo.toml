@@ -33,3 +33,43 @@ shell-words = "1.1.1"
 tempfile = "3.23.0"
 thiserror = "2.0.17"
 xdg-mime = "0.4.0"
+
+[workspace.lints.rust]
+# `pub` means exported from the crate; crate-internal items say `pub(crate)`.
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+# Every default lint plus the opt-in groups. priority = -1 lets the single entries below override a group.
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+# Not actionable: crates that are not published to crates.io, and versions duplicated by transitive dependencies.
+cargo_common_metadata = "allow"
+multiple_crate_versions = "allow"
+# Contradicts unreachable_pub above.
+redundant_pub_crate = "allow"
+
+# Restriction lints, picked one by one (the group as a whole is not meant to be enabled).
+# No hidden panics outside tests: return an error instead (clippy.toml relaxes these in tests and consts).
+expect_used = "warn"
+indexing_slicing = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+unwrap_used = "warn"
+# No silently dropped errors.
+let_underscore_must_use = "warn"
+map_err_ignore = "warn"
+unused_result_ok = "warn"
+# A suppression must be #[expect(..., reason = "...")], which also fails once it is no longer needed.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# Leftover debugging.
+dbg_macro = "warn"
+# Arc::clone(&x) instead of x.clone(), so a cheap pointer copy does not look like a deep copy.
+clone_on_ref_ptr = "warn"
+# Every unsafe block states why it is sound, one operation per block.
+multiple_unsafe_ops_per_block = "warn"
+undocumented_unsafe_blocks = "warn"

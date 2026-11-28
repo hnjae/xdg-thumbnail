@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "Integration tests fail on a broken fixture instead of propagating errors."
+)]
+
 use assert_cmd::Command;
 use serde_json::Value;
 use tempfile::TempDir;
