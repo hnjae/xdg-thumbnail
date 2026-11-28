@@ -7,6 +7,7 @@
 )]
 
 use assert_cmd::Command;
+use predicates::prelude::*;
 use serde_json::Value;
 use tempfile::TempDir;
 use xdg_thumbnail::{
@@ -16,6 +17,43 @@ use xdg_thumbnail::{
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+
+#[test]
+fn help_and_version_are_successful_metadata_modes() {
+    Command::cargo_bin("xdg-thumbnail-prune")
+        .unwrap()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Usage: xdg-thumbnail-prune [OPTIONS]",
+        ))
+        .stdout(predicate::str::contains("Apply deletion decisions"))
+        .stdout(predicate::str::contains(
+            "Actual deletion still requires --delete",
+        ))
+        .stdout(predicate::str::contains("--allow-stale-local-deletion"))
+        .stdout(predicate::str::contains("--allow-failure-deletion"))
+        .stdout(predicate::str::contains(
+            "Requires --scope failures or --scope all",
+        ))
+        .stdout(predicate::str::contains(
+            "Defaults to all successful thumbnail size namespaces",
+        ))
+        .stdout(predicate::str::contains("--ignore-media-prefix"))
+        .stdout(predicate::str::contains("--generate-completion"))
+        .stdout(predicate::str::contains("--generate-manpage"))
+        .stdout(predicate::str::contains("--delete-stale-local").not())
+        .stdout(predicate::str::contains("--allow-delete-failures").not())
+        .stdout(predicate::str::contains("--ignore-fhs-media").not());
+
+    Command::cargo_bin("xdg-thumbnail-prune")
+        .unwrap()
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("xdg-thumbnail-prune"));
+}
 
 #[test]
 fn generates_completion_without_scanning_cache() {
@@ -31,7 +69,7 @@ fn generates_completion_without_scanning_cache() {
 fn generates_manpage_before_delete_option_validation() {
     Command::cargo_bin("xdg-thumbnail-prune")
         .unwrap()
-        .args(["--allow-delete-failures", "--generate-manpage"])
+        .args(["--allow-failure-deletion", "--generate-manpage"])
         .assert()
         .success()
         .stdout(predicates::str::contains(
@@ -58,6 +96,82 @@ fn treats_directory_originals_as_missing() {
 }
 
 #[test]
+fn generates_manpage_before_removable_prefix_validation() {
+    Command::cargo_bin("xdg-thumbnail-prune")
+        .unwrap()
+        .args(["--generate-manpage", "--removable-prefix", "relative"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(
+            "Prune stale or invalid Freedesktop thumbnail cache entries",
+        ));
+}
+
+#[test]
+fn relative_removable_prefix_is_a_usage_error() {
+    Command::cargo_bin("xdg-thumbnail-prune")
+        .unwrap()
+        .args(["--removable-prefix", "relative"])
+        .assert()
+        .code(2)
+        .stderr(predicates::str::contains(
+            "--removable-prefix requires an absolute path",
+        ));
+}
+
+#[test]
+fn default_age_basis_is_reported_as_atime() {
+    let fixture = Fixture::new();
+
+    Command::cargo_bin("xdg-thumbnail-prune")
+        .unwrap()
+        .env("XDG_CACHE_HOME", fixture.cache_home.path())
+        .env("HOME", fixture.home.path())
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("basis=atime"));
+}
+
+#[test]
+fn duplicate_explicit_sizes_are_scanned_once() {
+    let fixture = Fixture::new();
+    fixture.install_valid_local_thumbnail();
+
+    let output = Command::cargo_bin("xdg-thumbnail-prune")
+        .unwrap()
+        .env("XDG_CACHE_HOME", fixture.cache_home.path())
+        .env("HOME", fixture.home.path())
+        .args([
+            "--size",
+            "normal",
+            "--size",
+            "normal",
+            "--format",
+            "jsonl",
+            "--age-basis",
+            "mtime",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let lines = String::from_utf8(output).unwrap();
+    let records = lines
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+
+    let entries = records
+        .iter()
+        .filter(|record| record["event"] == "entry")
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["namespace"], "normal");
+    assert_eq!(records.last().unwrap()["scanned"], 1);
+}
+
+#[test]
 fn reports_missing_local_originals_without_deleting_by_default() {
     let fixture = Fixture::new();
     let thumbnail = fixture.install_for_missing_original();
@@ -67,7 +181,7 @@ fn reports_missing_local_originals_without_deleting_by_default() {
         .env("XDG_CACHE_HOME", fixture.cache_home.path())
         .env("HOME", fixture.home.path())
         .arg("--age-basis")
-        .arg("modification-time")
+        .arg("mtime")
         .assert()
         .success()
         .stdout(predicates::str::contains("would-delete"))
@@ -85,13 +199,7 @@ fn deletes_missing_local_originals_with_jsonl_report_when_requested() {
         .unwrap()
         .env("XDG_CACHE_HOME", fixture.cache_home.path())
         .env("HOME", fixture.home.path())
-        .args([
-            "--delete",
-            "--format",
-            "jsonl",
-            "--age-basis",
-            "modification-time",
-        ])
+        .args(["--delete", "--format", "jsonl", "--age-basis", "mtime"])
         .assert()
         .success()
         .get_output()
@@ -108,8 +216,10 @@ fn deletes_missing_local_originals_with_jsonl_report_when_requested() {
     assert_eq!(records[0]["decision"], "delete");
     assert_eq!(records[0]["applied"], true);
     assert_eq!(records[0]["reason"], "original-missing");
+    assert_eq!(records[0]["age_basis"], "mtime");
     assert_eq!(records.last().unwrap()["event"], "summary");
     assert_eq!(records.last().unwrap()["deleted"], 1);
+    assert_eq!(records.last().unwrap()["age_basis"], "mtime");
 }
 
 #[test]
@@ -122,13 +232,7 @@ fn deletes_remote_thumbnails_older_than_threshold_on_modified_time() {
         .unwrap()
         .env("XDG_CACHE_HOME", fixture.cache_home.path())
         .env("HOME", fixture.home.path())
-        .args([
-            "--delete",
-            "--age-basis",
-            "modification-time",
-            "--format",
-            "jsonl",
-        ])
+        .args(["--delete", "--age-basis", "mtime", "--format", "jsonl"])
         .assert()
         .success()
         .stdout(predicates::str::contains("\"classification\":\"remote\""))
@@ -149,7 +253,7 @@ fn classifies_uri_schemes_case_insensitively() {
         .unwrap()
         .env("XDG_CACHE_HOME", fixture.cache_home.path())
         .env("HOME", fixture.home.path())
-        .args(["--age-basis", "modification-time", "--format", "jsonl"])
+        .args(["--age-basis", "mtime", "--format", "jsonl"])
         .assert()
         .success()
         .stdout(predicates::str::contains("\"classification\":\"remote\""))
@@ -174,10 +278,12 @@ fn rejects_durations_that_are_not_ascii_integer_and_unit() {
 fn failure_deletion_opt_in_requires_failure_scope() {
     Command::cargo_bin("xdg-thumbnail-prune")
         .unwrap()
-        .arg("--allow-delete-failures")
+        .arg("--allow-failure-deletion")
         .assert()
         .code(2)
-        .stderr(predicates::str::contains("--scope failures"));
+        .stderr(predicates::str::contains(
+            "--allow-failure-deletion requires --scope failures or --scope all",
+        ));
 }
 
 #[test]
@@ -192,13 +298,13 @@ fn deletes_stale_local_failure_entries_when_both_stale_and_failure_deletion_are_
         .args([
             "--scope",
             "failures",
-            "--allow-delete-failures",
-            "--delete-stale-local",
+            "--allow-failure-deletion",
+            "--allow-stale-local-deletion",
             "--delete",
             "--format",
             "jsonl",
             "--age-basis",
-            "modification-time",
+            "mtime",
         ])
         .assert()
         .success()
@@ -219,7 +325,7 @@ fn deletes_stale_local_failure_entries_when_both_stale_and_failure_deletion_are_
 }
 
 #[test]
-fn reports_stale_local_thumbnails_with_stale_decision_until_delete_is_enabled() {
+fn allow_stale_local_deletion_previews_stale_local_thumbnails_until_delete_is_enabled() {
     let fixture = Fixture::new();
     let thumbnail = fixture.install_stale_local_thumbnail();
 
@@ -228,11 +334,11 @@ fn reports_stale_local_thumbnails_with_stale_decision_until_delete_is_enabled() 
         .env("XDG_CACHE_HOME", fixture.cache_home.path())
         .env("HOME", fixture.home.path())
         .args([
-            "--delete-stale-local",
+            "--allow-stale-local-deletion",
             "--format",
             "jsonl",
             "--age-basis",
-            "modification-time",
+            "mtime",
         ])
         .assert()
         .success()
@@ -246,21 +352,22 @@ fn reports_stale_local_thumbnails_with_stale_decision_until_delete_is_enabled() 
         .collect::<Vec<_>>();
 
     assert!(thumbnail.exists());
-    assert_eq!(records[0]["decision"], "stale");
+    assert_eq!(records[0]["decision"], "delete");
     assert_eq!(records[0]["applied"], false);
     assert_eq!(records[0]["reason"], "stale-local-metadata");
+    assert_eq!(records.last().unwrap()["would_delete"], 1);
 
     let output = Command::cargo_bin("xdg-thumbnail-prune")
         .unwrap()
         .env("XDG_CACHE_HOME", fixture.cache_home.path())
         .env("HOME", fixture.home.path())
         .args([
-            "--delete-stale-local",
+            "--allow-stale-local-deletion",
             "--delete",
             "--format",
             "jsonl",
             "--age-basis",
-            "modification-time",
+            "mtime",
         ])
         .assert()
         .success()
@@ -288,13 +395,7 @@ fn deletes_entries_whose_filename_does_not_match_stored_uri() {
         .unwrap()
         .env("XDG_CACHE_HOME", fixture.cache_home.path())
         .env("HOME", fixture.home.path())
-        .args([
-            "--delete",
-            "--format",
-            "jsonl",
-            "--age-basis",
-            "modification-time",
-        ])
+        .args(["--delete", "--format", "jsonl", "--age-basis", "mtime"])
         .assert()
         .success()
         .get_output()
@@ -321,11 +422,13 @@ fn verbose_human_output_includes_kept_entries() {
         .unwrap()
         .env("XDG_CACHE_HOME", fixture.cache_home.path())
         .env("HOME", fixture.home.path())
-        .args(["--verbose", "--age-basis", "modification-time"])
+        .args(["--verbose", "--age-basis", "mtime"])
         .assert()
         .success()
         .stdout(predicates::str::contains("keep"))
-        .stdout(predicates::str::contains("local-stable-file"));
+        .stdout(predicates::str::contains("local-stable-file"))
+        .stdout(predicates::str::contains("timestamp="))
+        .stdout(predicates::str::contains("access-time-preservation="));
 }
 
 #[test]
@@ -337,7 +440,7 @@ fn keeps_local_thumbnail_without_optional_metadata() {
         .unwrap()
         .env("XDG_CACHE_HOME", fixture.cache_home.path())
         .env("HOME", fixture.home.path())
-        .args(["--format", "jsonl", "--age-basis", "modification-time"])
+        .args(["--format", "jsonl", "--age-basis", "mtime"])
         .assert()
         .success()
         .get_output()
@@ -363,7 +466,7 @@ fn nonconforming_entries_still_apply_missing_original_policy() {
         .unwrap()
         .env("XDG_CACHE_HOME", fixture.cache_home.path())
         .env("HOME", fixture.home.path())
-        .args(["--format", "jsonl", "--age-basis", "modification-time"])
+        .args(["--format", "jsonl", "--age-basis", "mtime"])
         .assert()
         .success()
         .get_output()
@@ -395,7 +498,7 @@ fn human_output_reports_delete_failures_as_errors() {
         .unwrap()
         .env("XDG_CACHE_HOME", fixture.cache_home.path())
         .env("HOME", fixture.home.path())
-        .args(["--delete", "--age-basis", "modification-time"])
+        .args(["--delete", "--age-basis", "mtime"])
         .assert()
         .code(1)
         .stdout(predicates::str::contains("delete-failed"))
@@ -419,7 +522,7 @@ fn nonfatal_inspection_errors_are_counted_in_summary_errors() {
         .unwrap()
         .env("XDG_CACHE_HOME", fixture.cache_home.path())
         .env("HOME", fixture.home.path())
-        .args(["--format", "jsonl", "--age-basis", "modification-time"])
+        .args(["--format", "jsonl", "--age-basis", "mtime"])
         .assert()
         .code(4)
         .get_output()

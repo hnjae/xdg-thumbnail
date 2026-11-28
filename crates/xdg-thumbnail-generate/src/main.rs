@@ -12,7 +12,7 @@ use std::process::{Command as ProcessCommand, ExitCode};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use clap::{CommandFactory, Parser, ValueEnum};
+use clap::{CommandFactory, Parser, ValueEnum, error::ErrorKind};
 use serde::Serialize;
 use xdg_thumbnail::{
     CacheNamespace, IoOperation, PersonalCacheRoot, PersonalOriginalUri, PersonalThumbnailLookup,
@@ -20,36 +20,72 @@ use xdg_thumbnail::{
 };
 
 #[derive(Parser, Debug)]
-#[command(version, about)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "clap maps each command-line flag to its own boolean field"
+#[command(
+    version,
+    about,
+    override_usage = "xdg-thumbnail-generate [OPTIONS] <PATH>..."
 )]
 struct Cli {
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        value_enum,
+        value_name = "SIZE",
+        help = "Restrict generation to one size namespace: normal, large, x-large, or xx-large. Defaults to all supported sizes. Can be passed multiple times; duplicate values are ignored after their first occurrence."
+    )]
     size: Vec<SizeArg>,
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Regenerate even when a valid target thumbnail already exists."
+    )]
     force: bool,
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Report planned thumbnailer selection, sandbox eligibility, and target paths without running thumbnailers or writing cache entries."
+    )]
     dry_run: bool,
-    #[arg(long, default_value = "30s", value_parser = parse_duration)]
+    #[arg(
+        long,
+        default_value = "30s",
+        value_name = "DURATION",
+        value_parser = parse_duration,
+        help = "Maximum runtime for each thumbnailer invocation."
+    )]
     timeout: Duration,
-    #[arg(long, value_enum, default_value_t = SandboxArg::Required, help = SANDBOX_HELP)]
+    #[arg(
+        long,
+        value_enum,
+        value_name = "MODE",
+        default_value_t = SandboxArg::Required,
+        help = SANDBOX_HELP
+    )]
     sandbox: SandboxArg,
-    #[arg(long, value_enum, default_value_t = FormatArg::Human)]
+    #[arg(
+        long,
+        value_enum,
+        value_name = "FORMAT",
+        default_value_t = FormatArg::Human,
+        help = "Output format: human or jsonl."
+    )]
     format: FormatArg,
-    #[arg(long)]
-    verbose: bool,
     #[arg(
         long,
         value_enum,
         value_name = "SHELL",
-        conflicts_with = "generate_manpage"
+        conflicts_with = "generate_manpage",
+        help = "Generate a shell completion script to stdout and exit without PATH operands."
     )]
     generate_completion: Option<clap_complete::Shell>,
-    #[arg(long, conflicts_with = "generate_completion")]
+    #[arg(
+        long,
+        conflicts_with = "generate_completion",
+        help = "Generate a man page to stdout and exit without PATH operands."
+    )]
     generate_manpage: bool,
-    #[arg(required_unless_present_any = ["generate_completion", "generate_manpage"])]
+    #[arg(
+        value_name = "PATH",
+        help = "Local filesystem path to generate thumbnails for; repeat for multiple inputs. Required for generation; omit only with --generate-completion or --generate-manpage.",
+        required_unless_present_any = ["generate_completion", "generate_manpage"]
+    )]
     paths: Vec<PathBuf>,
 }
 
@@ -89,6 +125,7 @@ enum FormatArg {
 #[derive(Default)]
 struct Summary {
     requested: u64,
+    planned: u64,
     generated: u64,
     kept: u64,
     skipped: u64,
@@ -122,7 +159,6 @@ struct EntryRecord {
     thumbnailer_uri: Option<String>,
     mime_type: Option<String>,
     thumbnailer: Option<String>,
-    thumbnailer_exec: Option<String>,
     sandbox_mode: &'static str,
     sandbox_applied: bool,
     sandbox_eligibility: &'static str,
@@ -166,6 +202,7 @@ struct SummaryRecord {
     schema_version: u8,
     event: &'static str,
     requested: u64,
+    planned: u64,
     generated: u64,
     kept: u64,
     skipped: u64,
@@ -180,7 +217,14 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => {
             drop(error.print());
-            return ExitCode::from(2);
+            return if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            };
         }
     };
 
@@ -232,11 +276,7 @@ fn run(cli: &Cli) -> std::result::Result<u8, String> {
     } else {
         None
     };
-    let sizes = if cli.size.is_empty() {
-        vec![ThumbnailSize::Normal]
-    } else {
-        cli.size.iter().copied().map(ThumbnailSize::from).collect()
-    };
+    let sizes = selected_sizes(&cli.size);
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     let mime_db = xdg_mime::SharedMimeInfo::new();
 
@@ -268,11 +308,27 @@ fn run(cli: &Cli) -> std::result::Result<u8, String> {
     };
 
     match cli.format {
-        FormatArg::Human => write_human(&records, &warnings, &summary, exit_code, cli.verbose),
+        FormatArg::Human => write_human(&records, &warnings, &summary, exit_code),
         FormatArg::Jsonl => write_jsonl(&records, &warnings, &summary, exit_code),
     }
 
     Ok(exit_code)
+}
+
+fn selected_sizes(size_args: &[SizeArg]) -> Vec<ThumbnailSize> {
+    if size_args.is_empty() {
+        return ThumbnailSize::all().to_vec();
+    }
+
+    let mut seen = HashSet::new();
+    let mut sizes = Vec::new();
+    for size_arg in size_args {
+        let size = ThumbnailSize::from(*size_arg);
+        if seen.insert(size) {
+            sizes.push(size);
+        }
+    }
+    sizes
 }
 
 #[expect(
@@ -328,7 +384,7 @@ fn plan_one(
             Ok(PersonalThumbnailLookup::Missing | PersonalThumbnailLookup::Invalid(_)) => {}
             Err(error) => {
                 record.decision = "skip";
-                record.reason = "cache-install-failed";
+                record.reason = "cache-lookup-failed";
                 record.error = Some(ErrorRecord {
                     kind: "cache-lookup-failed",
                     message: error.to_string(),
@@ -367,7 +423,6 @@ fn plan_one(
         return record;
     };
     record.thumbnailer = Some(thumbnailer.filename.clone());
-    record.thumbnailer_exec.clone_from(&thumbnailer.exec);
     for invalid in matching_invalid {
         warnings.push(WarningRecord {
             schema_version: 0,
@@ -450,7 +505,7 @@ fn plan_one(
         }
         record.decision = "generate";
         record.reason = "dry-run";
-        summary.generated += 1;
+        summary.planned += 1;
         return record;
     }
 
@@ -491,7 +546,6 @@ fn base_record(cli: &Cli, path: &Path, size: ThumbnailSize) -> EntryRecord {
         thumbnailer_uri: None,
         mime_type: None,
         thumbnailer: None,
-        thumbnailer_exec: None,
         sandbox_mode: sandbox_name(cli.sandbox),
         sandbox_applied: false,
         sandbox_eligibility: "eligible",
@@ -510,7 +564,6 @@ fn write_human(
     warnings: &[WarningRecord],
     summary: &Summary,
     exit_code: u8,
-    verbose: bool,
 ) {
     for record in records {
         println!(
@@ -531,14 +584,6 @@ fn write_human(
         if let Some(error) = &record.error {
             println!("error kind={} message={}", error.kind, error.message);
         }
-        if let Some(exec) = record.thumbnailer_exec.as_deref() {
-            if verbose {
-                println!(
-                    "detail input={} command={exec} sandbox-eligibility={}",
-                    record.input_path_display, record.sandbox_eligibility
-                );
-            }
-        }
     }
     for warning in warnings {
         println!(
@@ -554,8 +599,9 @@ fn write_human(
         println!("sandbox requirement: {SANDBOX_REQUIREMENT}");
     }
     println!(
-        "summary requested={} generated={} kept={} skipped={} failed={} warnings={} exit-code={}",
+        "summary requested={} planned={} generated={} kept={} skipped={} failed={} warnings={} exit-code={}",
         summary.requested,
+        summary.planned,
         summary.generated,
         summary.kept,
         summary.skipped,
@@ -591,6 +637,7 @@ fn write_jsonl(
         schema_version: 0,
         event: "summary",
         requested: summary.requested,
+        planned: summary.planned,
         generated: summary.generated,
         kept: summary.kept,
         skipped: summary.skipped,

@@ -1,23 +1,8 @@
 # Crate Boundaries
 
-The repository is a Cargo workspace with one reusable library crate and separate CLI crates for pruning and generation. The layout below documents the intended ownership boundaries between those crates.
+The repository is a Cargo workspace with three crates whose ownership boundaries this document defines: the reusable library crate `xdg-thumbnail`, the prune CLI crate `xdg-thumbnail-prune`, and the generate CLI crate `xdg-thumbnail-generate`.
 
-Initial implementation scope is Unix-like XDG desktop environments. Platform-specific APIs should make Unix path bytes, permissions, file metadata, and XDG cache behavior explicit. The reusable crate is Unix-like only: non-Unix targets must fail during crate compilation with a clear unsupported-target diagnostic rather than exposing runtime approximations of incompatible cache identities.
-
-```text
-xdg-thumbnail/
-  Cargo.toml
-  crates/
-    xdg-thumbnail/
-      Cargo.toml
-      src/lib.rs
-    xdg-thumbnail-prune/
-      Cargo.toml
-      src/main.rs
-    xdg-thumbnail-generate/
-      Cargo.toml
-      src/main.rs
-```
+The project targets Unix-like XDG desktop environments only; the compile-time rejection of other targets is specified in `docs/spec/library-api.md`. Platform-specific APIs must make Unix path bytes, permissions, file metadata, and XDG cache behavior explicit rather than approximating them.
 
 The library crate is the spec-oriented core. It should implement stable cache inspection, validation, and personal-cache installation concepts from the Freedesktop Thumbnail Managing Standard and expose APIs that can be reused by cleanup tools, thumbnail consumers, and applications that provide their own thumbnail rendering.
 
@@ -36,13 +21,12 @@ The library exposes a flat public API surface. Its internal module decomposition
 - Compute thumbnail filenames from canonical thumbnail URIs using MD5 and the `.png` suffix, including absolute canonical URIs for the personal cache and `./`-prefixed relative URIs for shared repositories, as specified in `docs/spec/uri-canonicalization.md`.
 - Expose pure computed-path APIs separately from validation APIs so callers cannot mistake an MD5-derived cache path for a display-valid thumbnail.
 - Compute shared-repository cache paths only from an explicit shared repository context that includes the repository root, direct child original filename, and shared relative URI, so personal-cache absolute URI identity is never reused as a shared-repository lookup key.
-- Keep raw shared-repository filename construction separate from textual shared-URI parsing. Raw filenames with literal percent-looking text such as `dir%2Fpicture.png` are valid direct child names and are percent-encoded as `./dir%252Fpicture.png`; textual shared URIs that decode to multiple path segments, such as `./dir%2Fpicture.png`, are rejected. On Unix-like targets, backslash remains a filename byte and is preserved through percent-encoding when needed.
+- Keep raw shared-repository filename construction separate from textual shared-URI parsing, with the encoding and rejection rules specified in `docs/spec/uri-canonicalization.md`.
 - Read standard PNG text metadata such as `Thumb::URI`, `Thumb::MTime`, `Thumb::Size`, and `Thumb::Mimetype`, while exposing crate-owned PNG bit-depth and color-type enums instead of parser dependency types.
 - Write standard PNG text metadata such as required `Thumb::URI` and `Thumb::MTime`, plus optional `Thumb::Size`, `Thumb::Mimetype`, and media-specific keys when the caller supplies them.
 - Require `Thumb::URI` and `Thumb::MTime` for personal-cache validation and compare `Thumb::MTime` as whole Unix epoch seconds.
-- Expose validated path lookup for callers that need a toolkit-consumable path while documenting the post-validation replacement race when the caller reopens that path. Validated lookup must open cache entries without following symlinks; missing entries are lookup misses, while symlinks, non-regular entries, and no-follow open refusals are invalid unreadable entries.
-- Expose validated PNG bytes lookup as the preferred display surface for thumbnail views, returning the exact cache PNG bytes opened without following symlinks and validated together with path and metadata facts when the caller requests PNG bytes output. Opened handles may be added later as optimized variants.
-- Make path-versus-PNG-bytes output selection explicit in lookup and install APIs instead of returning an ambiguous path-or-PNG-bytes union.
+- Own every validated lookup surface specified in `docs/spec/library-api.md`. Validated lookup must open cache entries without following symlinks and must validate the same opened content it returns or decodes, so only a caller that reopens a validated path is exposed to a post-validation replacement race. The mapping of missing, symlinked, non-regular, and unreadable entries to lookup outcomes is specified there.
+- Make output selection explicit in lookup and install APIs instead of returning an ambiguous union of output forms.
 - Reject personal-cache successful thumbnail and failure-entry writes when the caller cannot provide a readability-confirmed original identity with an original modification time, because such entries violate the Freedesktop write preconditions or cannot satisfy global-cache freshness checks.
 - Iterate cache entries from the personal thumbnail cache and optional shared thumbnail repositories.
 - Validate personal and shared thumbnails with separate public outcome types because shared repositories use direct child relative URIs and may omit `Thumb::URI` or `Thumb::MTime` when they use other freshness mechanisms.
@@ -52,9 +36,9 @@ The library exposes a flat public API surface. Its internal module decomposition
 - Create missing personal thumbnail cache directories with mode `0700` and final thumbnail files with mode `0600`; reject existing standard personal-cache directories that are not owned by the current user or that grant group/other access, while reporting explicit permission errors instead of silently rewriting existing directory permissions.
 - Subject personal-cache materialization from larger personal or shared sources to the same private-directory, file-mode, atomic-publication, and final-validation rules as installs, and never write materialized output under a shared repository.
 - Treat failure entries as metadata-carrying PNG files in program-version failure namespaces, not as successful thumbnail size entries, and validate their required personal-cache metadata without applying successful-thumbnail dimension limits.
-- Provide opt-in failure-entry writing when the caller supplies an explicit validated program-version namespace and a readability-confirmed original identity, without deciding application retry policy. The initial writer should generate a deterministic minimal 1x1 transparent RGBA PNG instead of accepting caller-rendered failure bytes.
-- Treat shared thumbnail repositories as read-only during initial lookup, cleanup, and application generation; shared-repository writes are outside the initial library and CLI responsibilities.
-- Return structured, policy-neutral inspection facts without applying CLI cleanup policy. Personal-cache inspection uses `NonstandardEntryPolicy` rather than a boolean flag; `Exclude` is the default and skips nonstandard filenames, while `Include` reports them as invalid entries. Invalid PNG structure, missing required metadata, invalid metadata syntax, stale metadata, nonconforming PNG encoding, and dimension violations must remain distinguishable facts.
+- Provide opt-in failure-entry writing when the caller supplies an explicit validated program-version namespace and a readability-confirmed original identity, without deciding application retry policy. The failure-entry payload is library-generated, as specified in `docs/spec/library-api.md`, rather than caller-rendered.
+- Treat shared thumbnail repositories as read-only during lookup, cleanup, and application generation; shared-repository writes are outside the library and CLI responsibilities.
+- Return structured, policy-neutral inspection facts without applying CLI cleanup policy, including the explicit nonstandard-entry policy specified in `docs/spec/library-api.md`. Invalid PNG structure, missing required metadata, invalid metadata syntax, stale metadata, nonconforming PNG encoding, and dimension violations must remain distinguishable facts.
 - Provide cache entry handles for entries discovered by library iteration or explicit cache-path resolution, and implement safe removal on those handles with containment checks and no symlink following. The removal design should prefer directory-relative APIs such as `openat` and `unlinkat`, or a capability-style equivalent, so containment and symlink checks are not only string-prefix checks. Any fallback that cannot provide that strength must be documented and reported as best-effort.
 - Expose thumbnail file timestamp facts, including modification time, access time when available, and whether metadata inspection preserved access time, without deciding age-based cleanup policy.
 - Avoid exposing user-facing URI classification, age thresholds, deletion reasons, or cleanup decisions from the library API.
@@ -62,8 +46,6 @@ The library exposes a flat public API surface. Its internal module decomposition
 The library boundary for non-local and virtual originals is validation and preservation, not global URL canonicalization. Applications that own KIO-style, remote, archive-entry, resolved-playback, temporary-extraction, or application-specific sources choose the stable original URI identity for those sources; the library rejects values that cannot be absolute thumbnail URI identities and then uses the accepted bytes unchanged for MD5 filenames, `Thumb::URI`, and metadata comparison. The library must not fetch those sources, mount them, inspect archive members, follow playback resolver paths, or parse and reserialize the supplied URI as a hidden normalization step.
 
 The library must not depend on Tokio or any other async runtime; owned request APIs let callers adapt the blocking core to their own runtime. The library should also avoid depending on CLI-only concerns such as terminal formatting, progress bars, command-line parsing, logging configuration, user-specific cleanup defaults, or user-facing report vocabulary. Image rendering, thumbnailer execution, renderer temporary-file management, source metadata extraction, source-aware aspect-ratio decisions, animation frame selection, aspect-ratio repair, and user-facing failure policy are outside the base crate scope; rendered PNG normalization to the Freedesktop final cache format, cache-size downscaling of rendered output, optional raw-pixel PNG encoding, Freedesktop metadata writing, and atomic personal-cache installation from rendered bytes are library responsibilities.
-
-The `x-large` and `xx-large` size classes are treated as supported documented behavior from the Freedesktop Thumbnail Managing Standard `latest` text, including the December 2020 0.9.0 history entry.
 
 ## Prune CLI Responsibilities
 
@@ -80,8 +62,7 @@ The `x-large` and `xx-large` size classes are treated as supported documented be
 
 - Implement the user-visible generate contract documented in `docs/spec/generate-cli-behavior.md`.
 - Parse generate command-line options and translate them into thumbnailer selection, execution, and reporting policy.
-- Resolve relative local input paths against the current working directory into absolute paths, apply generate CLI input policy such as recursive-cache rejection, and call the library to construct canonical personal-cache original URIs without hidden symlink normalization.
-- Reject inputs located under the personal thumbnail cache or a shared `.sh_thumbnails` repository.
+- Resolve relative local input paths against the current working directory into absolute paths, apply generate CLI input policy such as rejecting inputs located under the personal thumbnail cache or a shared `.sh_thumbnails` repository, and call the library to construct canonical personal-cache original URIs without hidden symlink normalization.
 - Confirm local input readability and obtain original metadata before keeping an existing thumbnail as valid or asking the library to install a generated thumbnail.
 - Discover `.thumbnailer` files from `$XDG_DATA_HOME/thumbnailers` and `$XDG_DATA_DIRS` thumbnailer directories, preserving each candidate's discovery origin so sandbox eligibility and diagnostics can distinguish user-provided and system-provided thumbnailers.
 - Parse thumbnailer `Exec`, `TryExec`, and `MimeType` keys using key-file parsing, desktop-entry-style command tokenization, and thumbnailer-specific field-code expansion.
@@ -93,13 +74,13 @@ The `x-large` and `xx-large` size classes are treated as supported documented be
 
 ## Thumbnailer Sandbox
 
-Sandbox setup belongs to the generate CLI crate because it is tied to external thumbnailer execution, command expansion, temporary renderer output, and user-facing sandbox policy rather than Freedesktop cache inspection or installation. The user-visible sandbox modes, default behavior, failure reporting, path exposure model, and thumbnailer eligibility rules are specified in `docs/spec/generate-cli-behavior.md`.
+Sandbox setup belongs to the generate CLI crate because it is tied to external thumbnailer execution, command expansion, temporary renderer output, and user-facing sandbox policy rather than Freedesktop cache inspection or installation. The user-visible sandbox modes, default behavior, failure reporting, path exposure model, thumbnailer eligibility rules, and field-code semantics are specified in `docs/spec/generate-cli-behavior.md`.
 
-`%i` and `%o` expand to sandbox-visible paths. `%u` expands to a thumbnailer input URI that the external process can open; under `--sandbox required`, this may be a `file:` URI for the sandbox-visible input path rather than the host path. The canonical original URI used for cache identity, hashing, `Thumb::URI`, and validation remains a separate value derived from the host input path. The generate CLI owns the mapping between host input and sandbox input, the private temporary output directory, and cleanup of temporary files after it has read the generated PNG into memory.
+The canonical original URI used for cache identity, hashing, `Thumb::URI`, and validation must remain a separate value derived from the host input path and must never be replaced by the sandbox-visible `%u` value. The generate CLI owns the mapping between host input and sandbox input, the private temporary output directory, and cleanup of temporary files after it has read the generated PNG into memory.
 
 Executable and `TryExec` lookup should happen before entering the sandbox using desktop-entry-compatible path lookup rules. Sandbox eligibility then evaluates the resolved executable, resolved script interpreter if any, and literal host paths in the command template against the profile defined by the generate CLI spec.
 
-Landlock may be considered later as an additional hardening layer or fallback for specific filesystem restrictions, but it is not the initial backend because the generate CLI requires a network namespace and predictable path exposure for external thumbnailer processes.
+Landlock alone is not a sufficient sandbox backend because the generate CLI requires a network namespace and predictable path exposure for external thumbnailer processes; it can serve at most as an additional hardening layer for specific filesystem restrictions.
 
 ## Library Type Boundary
 
@@ -107,8 +88,8 @@ The library exposes policy-neutral types that CLI crates combine into user-facin
 
 ## URI Classification Boundary
 
-URI classification should be extensible because desktop environments and mounted filesystems vary. User-facing cleanup classification belongs to the prune CLI layer. The library may report that an original URI cannot be validated as a directly checkable local file, but it must not label the URI as remote, virtual, removable, or safe to delete by age. The prune CLI may parse a canonical thumbnail URI for lossless syntactic facts such as scheme and authority before applying cleanup classification, but the parsed form must not replace the library-owned canonical string used for hashing and metadata comparison.
+User-facing cleanup classification belongs to the prune CLI layer and must be extensible because desktop environments and mounted filesystems vary. The library may report that an original URI cannot be validated as a directly checkable local file, but it must not label the URI as remote, virtual, removable, or safe to delete by age. The prune CLI may parse a canonical thumbnail URI for lossless syntactic facts such as scheme and authority before applying cleanup classification, but the parsed form must not replace the library-owned canonical string used for hashing and metadata comparison.
 
-Classification is owned by the prune CLI and must be extensible. Its classes must distinguish at least stable local files, local removable or portal paths, remote URIs, archive or virtual URIs, and unknown URIs. The default scheme categories and path-prefix heuristics, and the options that adjust them, are specified in `docs/spec/cleanup-policy.md`.
+Classification classes must distinguish at least stable local files, local removable or portal paths, remote URIs, archive or virtual URIs, and unknown URIs. The default scheme categories and path-prefix heuristics, the options that adjust them, and the handling of non-local `file:` authorities are specified in `docs/spec/cleanup-policy.md`.
 
-For `file:` URIs, the default classifier must treat only empty authority and `localhost` authority as directly checkable local paths. Other authorities are not directly checkable and must be reported as unverifiable and skipped by cleanup, as specified in `docs/spec/cleanup-policy.md`, unless an implementation-specific resolver is added. Direct local checks must distinguish confirmed absence from permission errors, transient I/O errors, and unsupported path conversion so cleanup policy can skip unverifiable originals instead of deleting them as missing.
+The prune CLI owns direct local original checks. For `file:` URIs, only empty authority and `localhost` authority are directly checkable local paths. Direct local checks must distinguish confirmed absence from permission errors, transient I/O errors, and unsupported path conversion so cleanup policy can skip unverifiable originals instead of deleting them as missing.

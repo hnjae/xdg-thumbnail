@@ -2,7 +2,7 @@
 
 Thumbnail path calculation and `Thumb::URI` metadata must use the same canonical thumbnail URI bytes. The implementation must not hash display paths, shell-expanded paths, lossy path conversions, IRIs, or a different URI string than the one stored in standard metadata.
 
-Initial platform support targets Unix-like XDG desktop environments. Local filesystem URI construction depends on Unix path identity and path bytes; non-Unix targets must fail during crate compilation with a clear unsupported-target diagnostic instead of approximating URI or path behavior that could produce incompatible thumbnail filenames.
+Local filesystem URI construction depends on Unix path identity and path bytes. The library supports Unix-like XDG desktop environments only, as specified in `docs/spec/library-api.md`, so no target approximates URI or path behavior that could produce incompatible thumbnail filenames.
 
 External URI or IRI parsers may be used only for syntax validation or lossless helper views; parser reserialization must not become the thumbnail URI identity unless the relevant constructor explicitly defines that normalization. The library owns the thumbnail URI identity string used for hashing, `Thumb::URI`, and metadata comparison after it constructs or accepts that identity.
 
@@ -12,7 +12,7 @@ Personal-cache thumbnails use absolute URI identities. The MD5 input for the thu
 
 For local filesystem paths, the absolute-path constructor should accept only absolute path bytes. It should emit a `file:///` URI with empty authority, percent-encode path bytes without lossy Unicode replacement, and never expand shell syntax such as `~`. The exact emitted URI bytes are the bytes used later for hashing and metadata validation.
 
-A separate `file:` URI constructor may accept already textual local file URI input for callers that receive URI text rather than path bytes. In that constructor, `file://localhost/...` is normalized to `file:///...` for personal-cache path calculation. Other `file:` authorities are not directly checkable local paths; cache inspection may report them, but application lookup must not validate them by probing the local filesystem unless an explicit resolver is added.
+A separate `file:` URI constructor may accept already textual local file URI input for callers that receive URI text rather than path bytes. In that constructor, the `file` scheme and the `localhost` authority are matched case-insensitively, and `file://localhost/...` is normalized to `file:///...` for personal-cache path calculation. Other `file:` authorities are not directly checkable local paths; cache inspection may report them, but application lookup must not validate them by probing the local filesystem unless an explicit resolver is added.
 
 For non-local personal-cache URIs, the library must not attempt to canonicalize every possible URI scheme. Callers that own a backend such as `http:`, `smb:`, `dav:`, `trash:`, KIO-style archive URLs, or an application-specific virtual scheme choose the stable absolute original identity URI for that backend. The caller-selected identity might differ from the path or URI used internally to fetch, mount, stream, extract, or play the source; those implementation details must not replace the original identity unless the caller explicitly chooses them as the user-visible original. The caller-selected constructor must reject `file:` URIs so local file identity always goes through the library-owned absolute-path or textual local `file:` URI canonicalization APIs. The library validates that the supplied value can be an absolute thumbnail URI identity, including rejecting relative references, control characters, and unescaped non-ASCII IRI text, then preserves the accepted bytes exactly for hashing and metadata comparison. The library must not parse and reserialize caller-provided URI strings or apply scheme-specific normalization as a hidden step.
 
@@ -36,7 +36,7 @@ Thumbnail filenames are the lowercase hexadecimal MD5 digest of the canonical th
 
 The same canonical thumbnail URI string must be used for filename calculation, `Thumb::URI` metadata when that metadata is present, and validation comparisons. Divergence between those strings is a cache miss or invalid metadata, not an implementation detail to repair silently.
 
-MD5 is a Freedesktop compatibility requirement for cache filenames, not a security boundary in this project. The implementation should delegate the digest algorithm to a maintained dependency, then format the resulting digest as 32 lowercase hexadecimal characters before appending `.png`.
+MD5 is a Freedesktop compatibility requirement for cache filenames, not a security boundary in this project. The digest is formatted as 32 lowercase hexadecimal characters before `.png` is appended.
 
 APIs may expose lossless syntactic helpers such as scheme access, authority access, display formatting, or conversion to a parsed URL where that is lossless for the specific URI. Those helpers must not classify user-facing cleanup policy and must not replace the stored canonical string as the source of truth for hashing or metadata comparison.
 

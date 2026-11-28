@@ -108,13 +108,66 @@
                 ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
                   wrapProgram "$out/bin/xdg-thumbnail-generate" \
                     --prefix PATH : ${lib.makeBinPath [ pkgs.bubblewrap ]}
+
+                  install -Dm0644 ${./packaging/systemd/user/xdg-thumbnail-prune.timer} \
+                    "$out/share/systemd/user/xdg-thumbnail-prune.timer"
+                  install -Dm0644 ${./packaging/systemd/user/xdg-thumbnail-prune.service.in} \
+                    "$out/share/systemd/user/xdg-thumbnail-prune.service.in"
+                  sed "s|@bindir@|$out/bin|g" \
+                    "$out/share/systemd/user/xdg-thumbnail-prune.service.in" \
+                    > "$out/share/systemd/user/xdg-thumbnail-prune.service"
+                  rm "$out/share/systemd/user/xdg-thumbnail-prune.service.in"
                 ''}
               '';
             }
           );
+
+          packagedPruneSystemdUserUnits =
+            pkgs.runCommand "xdg-thumbnail-prune-systemd-user-units"
+              {
+                nativeBuildInputs = [
+                  pkgs.systemd
+                ];
+              }
+              ''
+                service="${package}/share/systemd/user/xdg-thumbnail-prune.service"
+                timer="${package}/share/systemd/user/xdg-thumbnail-prune.timer"
+
+                test -f "$service"
+                test -f "$timer"
+
+                grep -Fx "Type=oneshot" "$service"
+                grep -Fx "ExecStart=${package}/bin/xdg-thumbnail-prune --delete" "$service"
+
+                grep -Fx "Unit=xdg-thumbnail-prune.service" "$timer"
+                grep -Fx "OnCalendar=daily" "$timer"
+                grep -Fx "Persistent=true" "$timer"
+                grep -Fx "RandomizedDelaySec=1h" "$timer"
+                grep -Fx "WantedBy=timers.target" "$timer"
+
+                fixture="$TMPDIR/systemd-user-fixtures"
+                mkdir -p "$fixture"
+                printf "[Unit]\nDescription=Basic Target\n" > "$fixture/basic.target"
+                printf "[Unit]\nDescription=Timers Target\n" > "$fixture/timers.target"
+
+                runtime="$TMPDIR/systemd-runtime"
+                mkdir -p "$runtime"
+                chmod 700 "$runtime"
+
+                XDG_RUNTIME_DIR="$runtime" \
+                  SYSTEMD_UNIT_PATH="${package}/share/systemd/user:$fixture" \
+                  systemd-analyze --user --root=/ --man=no verify "$service" "$timer"
+
+                mkdir -p "$out"
+              '';
         in
         {
-          checks.default = package;
+          checks = {
+            default = package;
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            inherit packagedPruneSystemdUserUnits;
+          };
 
           devShells.default = craneLib.devShell {
             packages = with pkgs; [

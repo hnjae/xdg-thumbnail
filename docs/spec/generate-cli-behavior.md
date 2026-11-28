@@ -13,20 +13,21 @@ xdg-thumbnail-generate [OPTIONS] <PATH>...
 Options:
 
 ```text
---size <SIZE>                 Generate one size namespace: normal, large, x-large, or xx-large. Defaults to normal. Can be passed multiple times.
+--size <SIZE>                 Restrict generation to one size namespace: normal, large, x-large, or xx-large. Defaults to all supported sizes. Can be passed multiple times; duplicate values are ignored after their first occurrence.
 --force                       Regenerate even when a valid target thumbnail already exists.
 --dry-run                     Report planned thumbnailer selection, sandbox eligibility, and target paths without running thumbnailers or writing cache entries.
 --timeout <DURATION>          Maximum runtime for each thumbnailer invocation. Defaults to 30s. See Duration Syntax.
 --sandbox <MODE>              Thumbnailer sandbox mode: required or off. Defaults to required, which requires Linux with bubblewrap and never falls back to unsandboxed execution.
 --format <FORMAT>             Output format: human or jsonl. Defaults to human.
---verbose                     Print discovery, MIME, command, validation, and cache-write details.
 --generate-completion <SHELL> Generate a shell completion script to stdout and exit. Supported shells are defined by clap_complete.
 --generate-manpage            Generate a man page to stdout and exit.
 ```
 
 The option names above are the initial generate CLI contract. Behavior or option-name changes require a spec update.
 
-`--generate-completion` and `--generate-manpage` are metadata-generation modes derived from the clap command definition. They do not require input paths, do not inspect thumbnailers or cache state, do not read or write thumbnails, and exit successfully after writing the requested artifact to stdout. The generated man page and installed shell completions must describe the same command shape as the executable. Nix package outputs must include generated bash, fish, and zsh completions plus section 1 man pages for installed CLI binaries. On Linux, Nix package outputs must also make `bubblewrap` available to the installed `xdg-thumbnail-generate` executable's runtime `PATH` so the default sandbox mode does not depend on a separately installed host `bwrap`.
+`--generate-completion` and `--generate-manpage` are metadata-generation modes derived from the same command definition as the executable. They do not require input paths, do not inspect thumbnailers or cache state, do not read or write thumbnails, and exit successfully after writing the requested artifact to stdout. The generated man page and installed shell completions must describe the same command shape as the executable. Packaged completions, man pages, and the packaged `bubblewrap` runtime dependency are specified in `docs/spec/package-artifacts.md`.
+
+`--help` and `--version` are metadata-only modes provided by the command parser. They do not require input paths and must exit successfully with code `0`. CLI help, generated man pages, and generated completions must include option descriptions matching the public behavior documented here, including that `PATH` operands are required for generation but may be omitted for completion and manpage generation.
 
 ## Duration Syntax
 
@@ -93,9 +94,9 @@ Installed thumbnails must obey the same maximum dimensions as successful cache e
 
 The default human output should report generated entries, kept valid entries, skipped inputs, sandbox eligibility failures, thumbnailer failures, validation failures, and a final summary. Initial machine-readable output should be available through `--format jsonl`. JSONL emits one record for each requested input and size so dry-run and write runs can be compared, plus summary and warning records when needed. Because the project is pre-release, additive JSONL fields may be added without a compatibility promise, but removing or renaming the v0 fields below requires a spec update.
 
-Each JSONL entry record must include at least `schema_version: 0`, `event: "entry"`, `input_path_display`, `input_path_bytes_b64`, `uri`, `thumbnailer_uri`, `mime_type`, `thumbnailer`, `sandbox_mode`, `sandbox_applied`, `sandbox_eligibility`, `namespace`, `cache_path_display`, `cache_path_bytes_b64`, `decision`, `applied`, `reason`, and `error`. The `uri` field is the canonical cache identity URI used for hashing and installed metadata. The `thumbnailer_uri` field is the `%u` value passed to the thumbnailer and is `null` when no thumbnailer command is planned or run. The `*_display` fields are human-oriented UTF-8 strings suitable for logs and may use escaping or replacement for non-UTF-8 path bytes. The `*_bytes_b64` fields use unpadded RFC 4648 standard base64 over the exact Unix path bytes and are the lossless machine-readable representation; they are `null` only when the corresponding path could not be computed. Nullable fields are represented as `null` rather than omitted when the value could not be computed. `error` is either `null` or an object with stable `kind` and human-oriented `message` fields. Summary records use `event: "summary"` with counters for requested, generated, kept, skipped, failed, warnings, and `exit_code`. Warning records use `event: "warning"` and do not replace per-entry records.
+Each JSONL entry record must include at least `schema_version: 0`, `event: "entry"`, `input_path_display`, `input_path_bytes_b64`, `uri`, `thumbnailer_uri`, `mime_type`, `thumbnailer`, `sandbox_mode`, `sandbox_applied`, `sandbox_eligibility`, `namespace`, `cache_path_display`, `cache_path_bytes_b64`, `decision`, `applied`, `reason`, and `error`. The `uri` field is the canonical cache identity URI used for hashing and installed metadata. The `thumbnailer_uri` field is the `%u` value passed to the thumbnailer and is `null` when no thumbnailer command is planned or run. The `*_display` fields are human-oriented UTF-8 strings suitable for logs and may use escaping or replacement for non-UTF-8 path bytes. The `*_bytes_b64` fields use unpadded RFC 4648 standard base64 over the exact Unix path bytes and are the lossless machine-readable representation; they are `null` only when the corresponding path could not be computed. Nullable fields are represented as `null` rather than omitted when the value could not be computed. `error` is either `null` or an object with stable `kind` and human-oriented `message` fields. Summary records use `event: "summary"` with counters for requested, planned, generated, kept, skipped, failed, warnings, and `exit_code`. `planned` counts dry-run input-size pairs whose thumbnailer command plan was completed and would be run in a write run. `generated` counts only successful cache writes performed by the current process. Warning records use `event: "warning"` and do not replace per-entry records.
 
-The initial stable `reason` identifiers are `already-valid`, `created`, `dry-run`, `uri-construction-failed`, `unsupported-input`, `input-unreadable`, `original-metadata-unavailable`, `mime-unknown`, `no-matching-thumbnailer`, `thumbnailer-entry-invalid`, `sandbox-unavailable`, `sandbox-ineligible`, `thumbnailer-exit`, `thumbnailer-timeout`, `thumbnailer-output-missing`, `thumbnailer-output-unreadable`, `output-invalid-png`, `output-unsupported-png`, `output-normalization-failed`, `metadata-write-failed`, `permission-setup-failed`, and `cache-install-failed`. Additional reason identifiers require a spec update when they affect documented behavior or output compatibility.
+The initial stable `reason` identifiers are `already-valid`, `created`, `dry-run`, `uri-construction-failed`, `unsupported-input`, `input-unreadable`, `original-metadata-unavailable`, `cache-lookup-failed`, `mime-unknown`, `no-matching-thumbnailer`, `thumbnailer-entry-invalid`, `sandbox-unavailable`, `sandbox-ineligible`, `thumbnailer-exit`, `thumbnailer-timeout`, `thumbnailer-output-missing`, `thumbnailer-output-unreadable`, `output-invalid-png`, `output-unsupported-png`, `output-normalization-failed`, `metadata-write-failed`, `permission-setup-failed`, and `cache-install-failed`. Cache lookup failure means the CLI could confirm original readability but could not reliably inspect an existing target cache entry; that input-size pair is skipped and contributes to exit code `4`. Additional reason identifiers require a spec update when they affect documented behavior or output compatibility.
 
 Each reported human entry should include the input path, canonical cache identity URI when it could be constructed, thumbnailer input URI when it differs from the cache identity URI, MIME type when known, selected thumbnailer when one was selected, sandbox mode and whether sandbox isolation was applied, target namespace, target cache path when it could be computed, decision, whether the decision was applied, and reason.
 
@@ -106,7 +107,7 @@ For reporting and exit-code purposes, the initial decisions are:
 | Existing thumbnail is valid and `--force` is not passed | `keep` | none |
 | Dry-run planning reaches the point where a thumbnailer command would be run in a write run | `generate` | none |
 | Thumbnailer succeeds and cache installation succeeds | `generated` | none |
-| Input cannot be opened, original metadata cannot be read, MIME type cannot be determined, or no matching thumbnailer exists | `skip` | `4` |
+| Input cannot be opened, original metadata cannot be read, an existing target cache entry cannot be reliably inspected, MIME type cannot be determined, or no matching thumbnailer exists | `skip` | `4` |
 | Invalid thumbnailer entry is discovered but is unrelated to the requested input-size pairs | discovery warning | none |
 | One or more invalid thumbnailer entries match a requested input-size pair, but at least one valid matching thumbnailer remains and the selected valid thumbnailer is not blocked by sandbox policy | discovery warning | none |
 | One or more invalid thumbnailer entries match a requested input-size pair, and no valid matching thumbnailer remains after invalid entries are ignored | `skip` | `4` |
@@ -122,8 +123,10 @@ Example:
 generated normal/abcdefabcdefabcdefabcdefabcdefab.png input=/home/alice/photo.jpg mime=image/jpeg thumbnailer=gdk-pixbuf-thumbnailer reason=created
 keep normal/0123456789abcdef0123456789abcdef.png input=/home/alice/existing.png reason=already-valid
 skip /home/alice/archive.foo reason=no-matching-thumbnailer
-summary inputs=3 requested=3 generated=1 kept=1 skipped=1 failed=0
+summary inputs=3 requested=3 planned=0 generated=1 kept=1 skipped=1 failed=0
 ```
+
+The example assumes `--size normal`; without an explicit `--size`, each input is requested for all supported size namespaces.
 
 ## Exit Codes
 

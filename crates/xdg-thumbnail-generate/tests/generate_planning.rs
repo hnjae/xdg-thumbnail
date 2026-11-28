@@ -8,18 +8,45 @@
 
 use assert_cmd::Command;
 use base64::Engine;
-use predicates::prelude::PredicateBooleanExt;
+use predicates::prelude::{PredicateBooleanExt, predicate};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use tempfile::TempDir;
 use xdg_thumbnail::{
-    PersonalCacheRoot, PersonalOriginalIdentity, PersonalOriginalUri,
+    CacheNamespace, PersonalCacheRoot, PersonalOriginalIdentity, PersonalOriginalUri,
     ReadablePersonalOriginalIdentity, ThumbnailSize, UnixMtimeSeconds,
 };
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+
+#[test]
+fn help_and_version_are_successful_metadata_modes() {
+    Command::cargo_bin("xdg-thumbnail-generate")
+        .unwrap()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Usage: xdg-thumbnail-generate [OPTIONS] <PATH>...",
+        ))
+        .stdout(predicate::str::contains(
+            "Report planned thumbnailer selection",
+        ))
+        .stdout(predicate::str::contains("Required for generation"))
+        .stdout(predicate::str::contains("--generate-completion"))
+        .stdout(predicate::str::contains("--generate-manpage"))
+        .stdout(predicate::str::contains("without PATH operands"))
+        .stdout(predicate::str::contains("--verbose").not());
+
+    Command::cargo_bin("xdg-thumbnail-generate")
+        .unwrap()
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("xdg-thumbnail-generate"));
+}
 
 #[test]
 fn generates_completion_without_inputs() {
@@ -51,9 +78,31 @@ fn generates_manpage_without_inputs() {
         .arg("--generate-manpage")
         .assert()
         .success()
-        .stdout(predicates::str::contains(
+        .stdout(predicate::str::contains(
             "Generate Freedesktop thumbnail cache entries",
+        ))
+        .stdout(predicate::str::contains("Required for generation"));
+}
+
+#[test]
+fn generation_requires_input_path() {
+    Command::cargo_bin("xdg-thumbnail-generate")
+        .unwrap()
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains(
+            "required arguments were not provided",
         ));
+}
+
+#[test]
+fn verbose_is_not_a_generate_option() {
+    Command::cargo_bin("xdg-thumbnail-generate")
+        .unwrap()
+        .args(["--verbose", "input.png"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--verbose"));
 }
 
 #[test]
@@ -64,6 +113,8 @@ fn dry_run_reports_selected_thumbnailer_and_target_cache_path() {
 
     let records = fixture.run_jsonl([
         "--dry-run",
+        "--size",
+        "normal",
         "--sandbox",
         "off",
         "--format",
@@ -84,30 +135,100 @@ fn dry_run_reports_selected_thumbnailer_and_target_cache_path() {
             .unwrap()
             .contains("/thumbnails/normal/")
     );
+    assert_eq!(records.last().unwrap()["event"], "summary");
+    assert_eq!(records.last().unwrap()["planned"], 1);
+    assert_eq!(records.last().unwrap()["generated"], 0);
 }
 
 #[test]
-fn verbose_human_output_reports_the_selected_command() {
+fn dry_run_defaults_to_all_supported_sizes() {
     let fixture = Fixture::new();
     let input = fixture.write_png_input("photo.png");
     fixture.write_thumbnailer("test.thumbnailer", "true %i %o %s", "image/png;");
 
-    fixture
+    let records = fixture.run_jsonl([
+        "--dry-run",
+        "--sandbox",
+        "off",
+        "--format",
+        "jsonl",
+        input.to_str().unwrap(),
+    ]);
+
+    let entries = records
+        .iter()
+        .filter(|record| record["event"] == "entry")
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries[0]["namespace"], "normal");
+    assert_eq!(entries[1]["namespace"], "large");
+    assert_eq!(entries[2]["namespace"], "x-large");
+    assert_eq!(entries[3]["namespace"], "xx-large");
+    assert!(entries.iter().all(|entry| entry["decision"] == "generate"));
+    assert_eq!(records.last().unwrap()["requested"], 4);
+    assert_eq!(records.last().unwrap()["planned"], 4);
+}
+
+#[test]
+fn duplicate_explicit_sizes_are_planned_once() {
+    let fixture = Fixture::new();
+    let input = fixture.write_png_input("photo.png");
+    fixture.write_thumbnailer("test.thumbnailer", "true %i %o %s", "image/png;");
+
+    let records = fixture.run_jsonl([
+        "--dry-run",
+        "--size",
+        "normal",
+        "--size",
+        "normal",
+        "--sandbox",
+        "off",
+        "--format",
+        "jsonl",
+        input.to_str().unwrap(),
+    ]);
+
+    let entries = records
+        .iter()
+        .filter(|record| record["event"] == "entry")
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["namespace"], "normal");
+    assert_eq!(records.last().unwrap()["requested"], 1);
+    assert_eq!(records.last().unwrap()["planned"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_lookup_failure_uses_stable_reason() {
+    let fixture = Fixture::new();
+    let input = fixture.write_png_input("photo.png");
+    let normal_dir = fixture.cache_home.path().join("thumbnails/normal");
+    std::fs::create_dir_all(&normal_dir).unwrap();
+    std::fs::set_permissions(&normal_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let output = fixture
         .command([
             "--dry-run",
+            "--size",
+            "normal",
             "--sandbox",
             "off",
-            "--verbose",
+            "--format",
+            "jsonl",
             input.to_str().unwrap(),
         ])
-        .code(0)
-        .stdout(predicates::str::contains("command=true %i %o %s"))
-        .stdout(predicates::str::contains("sandbox-eligibility=eligible"));
+        .code(4)
+        .get_output()
+        .stdout
+        .clone();
+    std::fs::set_permissions(&normal_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let records = parse_jsonl(output);
 
-    fixture
-        .command(["--dry-run", "--sandbox", "off", input.to_str().unwrap()])
-        .code(0)
-        .stdout(predicates::str::contains("command=").not());
+    assert_eq!(records[0]["decision"], "skip");
+    assert_eq!(records[0]["reason"], "cache-lookup-failed");
+    assert_eq!(records[0]["error"]["kind"], "cache-lookup-failed");
+    assert_eq!(records.last().unwrap()["skipped"], 1);
 }
 
 #[test]
@@ -119,6 +240,8 @@ fn dry_run_keeps_existing_valid_thumbnail_unless_forced() {
 
     let records = fixture.run_jsonl([
         "--dry-run",
+        "--size",
+        "normal",
         "--sandbox",
         "off",
         "--format",
@@ -139,6 +262,8 @@ fn dry_run_keeps_existing_valid_thumbnail_without_optional_metadata() {
 
     let records = fixture.run_jsonl([
         "--dry-run",
+        "--size",
+        "normal",
         "--sandbox",
         "off",
         "--format",
@@ -180,6 +305,8 @@ fn dry_run_normalizes_relative_input_dot_segments_for_identity_and_reports() {
 
     let records = fixture.run_jsonl([
         "--dry-run",
+        "--size",
+        "normal",
         "--sandbox",
         "off",
         "--format",
@@ -201,6 +328,8 @@ fn dry_run_normalizes_absolute_input_dot_segments_for_identity_and_reports() {
 
     let records = fixture.run_jsonl([
         "--dry-run",
+        "--size",
+        "normal",
         "--sandbox",
         "off",
         "--format",
@@ -226,6 +355,8 @@ fn dry_run_preserves_symlink_path_as_input_identity() {
 
     let records = fixture.run_jsonl([
         "--dry-run",
+        "--size",
+        "normal",
         "--sandbox",
         "off",
         "--format",
@@ -263,6 +394,8 @@ fn rejects_dot_segment_inputs_inside_personal_cache() {
     let records = fixture.run_jsonl_code(
         [
             "--dry-run",
+            "--size",
+            "normal",
             "--sandbox",
             "off",
             "--format",
@@ -293,6 +426,8 @@ fn try_exec_without_execute_permission_is_ignored() {
 
     let assert = fixture.command([
         "--dry-run",
+        "--size",
+        "normal",
         "--sandbox",
         "off",
         "--format",
@@ -314,6 +449,8 @@ fn matching_invalid_thumbnailer_without_valid_match_reports_entry_error() {
     let records = fixture.run_jsonl_code(
         [
             "--dry-run",
+            "--size",
+            "normal",
             "--sandbox",
             "off",
             "--format",
@@ -338,6 +475,8 @@ fn matching_invalid_thumbnailer_with_valid_match_emits_warning() {
 
     let records = fixture.run_jsonl([
         "--dry-run",
+        "--size",
+        "normal",
         "--sandbox",
         "off",
         "--format",
@@ -363,6 +502,8 @@ fn unrelated_invalid_thumbnailer_discovery_emits_warning() {
 
     let records = fixture.run_jsonl([
         "--dry-run",
+        "--size",
+        "normal",
         "--sandbox",
         "off",
         "--format",
@@ -387,6 +528,8 @@ fn thumbnailer_matching_accepts_mime_supertypes() {
 
     let records = fixture.run_jsonl([
         "--dry-run",
+        "--size",
+        "normal",
         "--sandbox",
         "off",
         "--format",
@@ -407,7 +550,14 @@ fn required_sandbox_reports_backend_probe_failure_before_execution() {
     fixture.write_thumbnailer("valid.thumbnailer", "true %i %o %s", "image/png;");
 
     let records = fixture.run_jsonl_code(
-        ["--dry-run", "--format", "jsonl", input.to_str().unwrap()],
+        [
+            "--dry-run",
+            "--size",
+            "normal",
+            "--format",
+            "jsonl",
+            input.to_str().unwrap(),
+        ],
         1,
     );
 
@@ -430,7 +580,14 @@ fn required_sandbox_rejects_env_wrapped_shell_entries_before_execution() {
     fixture.write_thumbnailer("shell.thumbnailer", "env -u FOO sh -c true", "image/png;");
 
     let records = fixture.run_jsonl_code(
-        ["--dry-run", "--format", "jsonl", input.to_str().unwrap()],
+        [
+            "--dry-run",
+            "--size",
+            "normal",
+            "--format",
+            "jsonl",
+            input.to_str().unwrap(),
+        ],
         1,
     );
 
@@ -456,7 +613,14 @@ fn required_sandbox_rejects_literal_user_host_paths_before_execution() {
     );
 
     let records = fixture.run_jsonl_code(
-        ["--dry-run", "--format", "jsonl", input.to_str().unwrap()],
+        [
+            "--dry-run",
+            "--size",
+            "normal",
+            "--format",
+            "jsonl",
+            input.to_str().unwrap(),
+        ],
         1,
     );
 
@@ -484,7 +648,14 @@ fn required_sandbox_rejects_env_wrapped_user_commands_before_execution() {
     );
 
     let records = fixture.run_jsonl_code(
-        ["--dry-run", "--format", "jsonl", input.to_str().unwrap()],
+        [
+            "--dry-run",
+            "--size",
+            "normal",
+            "--format",
+            "jsonl",
+            input.to_str().unwrap(),
+        ],
         1,
     );
 
@@ -626,10 +797,7 @@ impl Fixture {
             PersonalOriginalUri::from_absolute_path_bytes(input.as_os_str().as_encoded_bytes())
                 .unwrap();
         let root = PersonalCacheRoot::new(self.cache_home.path().join("thumbnails")).unwrap();
-        let path = root.cache_entry_path(
-            &uri,
-            &xdg_thumbnail::CacheNamespace::Size(ThumbnailSize::Normal),
-        );
+        let path = root.cache_entry_path(&uri, &CacheNamespace::Size(ThumbnailSize::Normal));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             path,
@@ -647,10 +815,7 @@ fn assert_entry_uses_input_identity(fixture: &Fixture, entry: &Value, input: &st
         .unwrap();
     let cache_path = PersonalCacheRoot::new(fixture.cache_home.path().join("thumbnails"))
         .unwrap()
-        .cache_entry_path(
-            &uri,
-            &xdg_thumbnail::CacheNamespace::Size(ThumbnailSize::Normal),
-        );
+        .cache_entry_path(&uri, &CacheNamespace::Size(ThumbnailSize::Normal));
 
     assert_eq!(entry["input_path_display"], input.display().to_string());
     assert_eq!(entry["input_path_bytes_b64"], path_bytes_b64(input));

@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
 use base64::Engine;
-use clap::{CommandFactory, Parser, ValueEnum};
+use clap::{CommandFactory, Parser, ValueEnum, error::ErrorKind};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -24,38 +25,91 @@ use xdg_thumbnail::{
     reason = "clap maps each command-line flag to its own boolean field"
 )]
 struct Cli {
-    #[arg(long, default_value = "30d", value_parser = parse_duration)]
+    #[arg(
+        long,
+        default_value = "30d",
+        value_name = "DURATION",
+        value_parser = parse_duration,
+        help = "Age threshold for remote, virtual, and removable entries under the selected age basis."
+    )]
     older_than: Duration,
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Apply deletion decisions. Without this option, prune only reports planned actions."
+    )]
     delete: bool,
-    #[arg(long)]
-    delete_stale_local: bool,
-    #[arg(long)]
-    allow_delete_failures: bool,
-    #[arg(long, value_enum)]
+    #[arg(
+        long,
+        help = "Allow stale local thumbnails to become deletion candidates. Actual deletion still requires --delete."
+    )]
+    allow_stale_local_deletion: bool,
+    #[arg(
+        long,
+        help = "Allow scanned failure entries to become deletion candidates. Requires --scope failures or --scope all. Actual deletion still requires --delete."
+    )]
+    allow_failure_deletion: bool,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "SIZE",
+        help = "Restrict successful thumbnail scan to one size namespace: normal, large, x-large, or xx-large. Defaults to all successful thumbnail size namespaces. Can be passed multiple times; duplicate values are ignored after their first occurrence."
+    )]
     size: Vec<SizeArg>,
-    #[arg(long, value_enum, default_value_t = ScopeArg::Thumbnails)]
+    #[arg(
+        long,
+        value_enum,
+        value_name = "SCOPE",
+        default_value_t = ScopeArg::Thumbnails,
+        help = "Restrict scan scope: thumbnails, failures, or all."
+    )]
     scope: ScopeArg,
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Include nonstandard filenames in reports as skipped entries."
+    )]
     include_nonstandard_files: bool,
-    #[arg(long)]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Add an absolute local path prefix that should use age-based cleanup. Can be passed multiple times."
+    )]
     removable_prefix: Vec<PathBuf>,
-    #[arg(long)]
-    ignore_fhs_media: bool,
-    #[arg(long, value_enum, default_value_t = AgeBasisArg::AccessTime)]
+    #[arg(long, help = "Do not treat /media as removable by default.")]
+    ignore_media_prefix: bool,
+    #[arg(
+        long,
+        value_enum,
+        value_name = "BASIS",
+        default_value_t = AgeBasisArg::AccessTime,
+        help = "Timestamp basis for age-based cleanup: atime or mtime. mtime is more portable and more aggressive."
+    )]
     age_basis: AgeBasisArg,
-    #[arg(long, value_enum, default_value_t = FormatArg::Human)]
+    #[arg(
+        long,
+        value_enum,
+        value_name = "FORMAT",
+        default_value_t = FormatArg::Human,
+        help = "Output format: human or jsonl."
+    )]
     format: FormatArg,
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Include kept entries and timestamp details in human output."
+    )]
     verbose: bool,
     #[arg(
         long,
         value_enum,
         value_name = "SHELL",
-        conflicts_with = "generate_manpage"
+        conflicts_with = "generate_manpage",
+        help = "Generate a shell completion script to stdout and exit."
     )]
     generate_completion: Option<clap_complete::Shell>,
-    #[arg(long, conflicts_with = "generate_completion")]
+    #[arg(
+        long,
+        conflicts_with = "generate_completion",
+        help = "Generate a man page to stdout and exit."
+    )]
     generate_manpage: bool,
 }
 
@@ -89,9 +143,9 @@ enum ScopeArg {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum AgeBasisArg {
-    #[value(name = "access-time")]
+    #[value(name = "atime")]
     AccessTime,
-    #[value(name = "modification-time")]
+    #[value(name = "mtime")]
     ModificationTime,
 }
 
@@ -201,7 +255,14 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => {
             drop(error.print());
-            return ExitCode::from(2);
+            return if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            };
         }
     };
 
@@ -214,8 +275,12 @@ fn main() -> ExitCode {
         }
     }
 
-    if cli.allow_delete_failures && matches!(cli.scope, ScopeArg::Thumbnails) {
-        eprintln!("--allow-delete-failures requires --scope failures or --scope all");
+    if let Err(message) = validate_removable_prefixes(&cli) {
+        eprintln!("{message}");
+        return ExitCode::from(2);
+    }
+    if cli.allow_failure_deletion && matches!(cli.scope, ScopeArg::Thumbnails) {
+        eprintln!("--allow-failure-deletion requires --scope failures or --scope all");
         return ExitCode::from(2);
     }
     if !cli.size.is_empty() && matches!(cli.scope, ScopeArg::Failures) {
@@ -253,13 +318,21 @@ fn emit_generated_artifact(cli: &Cli) -> std::result::Result<Option<ExitCode>, S
     Ok(None)
 }
 
+fn validate_removable_prefixes(cli: &Cli) -> std::result::Result<(), String> {
+    for prefix in &cli.removable_prefix {
+        if !prefix.is_absolute() {
+            return Err(format!(
+                "--removable-prefix requires an absolute path: {}",
+                prefix.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn run(cli: &Cli) -> std::result::Result<u8, String> {
     let root = PersonalCacheRoot::resolve_from_env().map_err(|error| error.to_string())?;
-    let sizes = if cli.size.is_empty() {
-        ThumbnailSize::all().to_vec()
-    } else {
-        cli.size.iter().copied().map(ThumbnailSize::from).collect()
-    };
+    let sizes = selected_sizes(&cli.size);
     let nonstandard_entry_policy = if cli.include_nonstandard_files {
         NonstandardEntryPolicy::Include
     } else {
@@ -355,6 +428,22 @@ impl Verdict {
     }
 }
 
+fn selected_sizes(size_args: &[SizeArg]) -> Vec<ThumbnailSize> {
+    if size_args.is_empty() {
+        return ThumbnailSize::all().to_vec();
+    }
+
+    let mut seen = HashSet::new();
+    let mut sizes = Vec::new();
+    for size_arg in size_args {
+        let size = ThumbnailSize::from(*size_arg);
+        if seen.insert(size) {
+            sizes.push(size);
+        }
+    }
+    sizes
+}
+
 fn evaluate_entry(
     cli: &Cli,
     classifier: &Classifier,
@@ -384,7 +473,7 @@ fn evaluate_entry(
     let mut verdict = decide_entry(&context, summary);
     if is_failure_namespace(entry.namespace())
         && verdict.decision == Decision::Delete
-        && !cli.allow_delete_failures
+        && !cli.allow_failure_deletion
     {
         verdict = Verdict::skip(Some("failure-deletion-not-enabled"));
     }
@@ -522,7 +611,7 @@ fn evaluate_local_file(
         PersonalValidationOutcome::Invalid(problems)
             if has_metadata_kind(&problems, ThumbnailMetadataProblemKind::ValueMismatch) =>
         {
-            if context.cli.delete_stale_local && context.cli.delete {
+            if context.cli.allow_stale_local_deletion {
                 Verdict::delete("stale-local-metadata")
             } else {
                 Verdict {
@@ -641,20 +730,40 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
         } else {
             record.decision
         };
-        println!(
-            "{action} {} uri={} class={} decision={} applied={} reason={} basis={} error={}",
-            record.thumbnail_path_display,
-            record.uri.as_deref().unwrap_or(""),
-            record.classification,
-            record.decision,
-            record.applied,
-            record.reason.unwrap_or("none"),
-            record.age_basis,
-            record.error.as_ref().map_or_else(
-                || "none".to_owned(),
-                |error| format!("{}:{}", error.kind, error.message)
-            )
+        let error = record.error.as_ref().map_or_else(
+            || "none".to_owned(),
+            |error| format!("{}:{}", error.kind, error.message),
         );
+        if verbose {
+            let timestamp = record
+                .timestamp
+                .map_or_else(|| "none".to_owned(), |timestamp| timestamp.to_string());
+            println!(
+                "{action} {} uri={} class={} decision={} applied={} reason={} basis={} timestamp={} access-time-preservation={} error={}",
+                record.thumbnail_path_display,
+                record.uri.as_deref().unwrap_or(""),
+                record.classification,
+                record.decision,
+                record.applied,
+                record.reason.unwrap_or("none"),
+                record.age_basis,
+                timestamp,
+                record.access_time_preservation,
+                error
+            );
+        } else {
+            println!(
+                "{action} {} uri={} class={} decision={} applied={} reason={} basis={} error={}",
+                record.thumbnail_path_display,
+                record.uri.as_deref().unwrap_or(""),
+                record.classification,
+                record.decision,
+                record.applied,
+                record.reason.unwrap_or("none"),
+                record.age_basis,
+                error
+            );
+        }
     }
     println!(
         "summary scanned={} kept={} would-delete={} deleted={} skipped={} errors={} basis={} timestamp-unavailable={} timestamp-unreliable={} timestamp-preservation-unavailable={}",
@@ -675,7 +784,7 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
             || summary.timestamp_preservation_unavailable > 0)
     {
         println!(
-            "hint: modification-time cleanup is more portable and more aggressive; for example: xdg-thumbnail-prune --older-than 30d --age-basis modification-time"
+            "hint: mtime cleanup is more portable and more aggressive; for example: xdg-thumbnail-prune --older-than 30d --age-basis mtime"
         );
     }
 }
@@ -758,7 +867,7 @@ impl Classifier {
             PathBuf::from(format!("/run/user/{uid}/gvfs")),
             PathBuf::from(format!("/run/user/{uid}/kio-fuse")),
         ]);
-        if !cli.ignore_fhs_media {
+        if !cli.ignore_media_prefix {
             removable_prefixes.push(PathBuf::from("/media"));
         }
         Self { removable_prefixes }
@@ -828,8 +937,8 @@ const fn selected_timestamp(
 
 const fn age_basis_name(age_basis: AgeBasisArg) -> &'static str {
     match age_basis {
-        AgeBasisArg::AccessTime => "access-time",
-        AgeBasisArg::ModificationTime => "modification-time",
+        AgeBasisArg::AccessTime => "atime",
+        AgeBasisArg::ModificationTime => "mtime",
     }
 }
 
