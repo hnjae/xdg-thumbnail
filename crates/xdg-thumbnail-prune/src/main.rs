@@ -846,10 +846,9 @@ fn local_file_uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file:")?;
     let path = if let Some(path) = rest.strip_prefix("///") {
         format!("/{path}")
-    } else if let Some(path) = rest.strip_prefix("//localhost/") {
-        format!("/{path}")
     } else {
-        return None;
+        let path = rest.strip_prefix("//localhost/")?;
+        format!("/{path}")
     };
     let bytes = percent_decode(path.as_bytes())?;
     Some(PathBuf::from(OsString::from_vec(bytes)))
