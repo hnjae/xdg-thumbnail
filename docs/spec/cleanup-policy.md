@@ -58,14 +58,9 @@ Reports should show deletion and skip reasons in report and verbose output. A re
 
 - The cleanup tool should not contact remote servers to check whether remote originals still exist.
 - The cleanup tool should not mount removable media to check whether originals still exist.
+- The cleanup tool should not persist its own last-seen timestamp database.
 - The cleanup tool should not rewrite correct thumbnails just to normalize metadata.
 - The cleanup tool should not create, update, regenerate, or save personal-cache thumbnails or failure entries.
 - The cleanup tool should not create or update shared thumbnail repositories.
 - The cleanup tool should not delete shared thumbnail repositories unless an explicit shared-repository option is added later.
 - The cleanup tool should not create or request thumbnails whose original URI points inside the personal thumbnail cache or a shared `.sh_thumbnails` repository. This restriction protects against recursive thumbnail generation; it does not prevent deleting an inspected cache entry that is itself inside the resolved cache root and otherwise matches the cleanup policy.
-
-## Resolved Defaults
-
-- Stale local thumbnails with existing originals are reported by default and deleted only with explicit stale-local deletion enabled.
-- The prune CLI does not persist its own last-seen timestamp database.
-- Access time is the default basis for age-based cleanup. Modification time may be used only when the user explicitly selects it, and reports must expose the selected basis. Access-time skip summaries should tell users that modification-time cleanup is the portable, more aggressive fallback available through `--age-basis modification-time`.

@@ -15,10 +15,10 @@ flowchart TD
     F -- no --> S{Shared lookup enabled?}
     F -- yes --> H[Read PNG metadata]
     H --> I{Metadata valid for context?}
-    I -- yes --> J[Return validated path or PNG bytes]
+    I -- yes --> J[Return validated lookup result]
     I -- no --> S
     S -- yes --> T{Acceptable shared thumbnail?}
-    T -- yes --> U[Return validated shared path or PNG bytes]
+    T -- yes --> U[Return validated shared lookup result]
     T -- no --> N[Cache miss]
     S -- no --> N
 ```
@@ -51,9 +51,9 @@ Application lookup must not use existing thumbnails when the original is not cur
 
 ## Lookup Result Surfaces
 
-The library exposes cache reuse through layered result surfaces. A computed path is only the MD5-derived cache location for an accepted URI identity and namespace; it is useful for reports, dry-run output, and install targeting, but it does not mean a thumbnail exists or is valid. A validated path means the library opened the cache PNG and verified it against the original identity and namespace before returning the path; it is a convenience for toolkits that require a filename, but callers that reopen the path accept that the file can be replaced after validation. A validated PNG bytes result means the library returns the exact PNG bytes that passed validation, plus the cache path and metadata facts; this is the preferred surface for application thumbnail views. Output selection is caller-driven: lookup should expose either separate calls or an explicit mode for path versus PNG bytes. Opened handles or mmap-backed byte buffers can be added later as optimized variants, but the initial caller-selectable outputs are path and PNG bytes.
+The library exposes cache reuse through layered result surfaces. A computed path is only the MD5-derived cache location for an accepted URI identity and namespace; it is useful for reports, dry-run output, and install targeting, but it does not mean a thumbnail exists or is valid. A validated path means the library opened the cache PNG and verified it against the original identity and namespace before returning the path; it is a convenience for toolkits that require a filename, but callers that reopen the path accept that the file can be replaced after validation. A validated PNG bytes result means the library returns the exact PNG bytes that passed validation, plus the cache path and metadata facts; this is the preferred surface for application thumbnail views. Output selection is caller-driven and explicit: the caller-selectable lookup outputs are validated path, exact PNG bytes, and decoded RGBA8 pixels, as specified in `docs/spec/library-api.md`.
 
-Lookup results should distinguish valid, missing, invalid, and unverifiable originals. Missing and invalid results let an application decide whether to render and install a new thumbnail. Unverifiable results mean the caller did not or could not provide readability and modification-time proof for the original, so the library must not present an existing cache entry as display-valid.
+Personal lookup results distinguish valid, missing, and invalid entries; the caller must supply readability and modification-time proof for the original before lookup, so an unverifiable original is rejected when the identity or request is constructed rather than reported as a lookup result. Shared lookup additionally reports unverifiable results when the caller-supplied original facts are insufficient. Missing and invalid results let an application decide whether to render and install a new thumbnail. The library must never present an existing cache entry as display-valid without that proof.
 
 ## Personal Install Flow
 
@@ -113,7 +113,7 @@ match shared.lookup_thumbnail_png_bytes(shared_original, ThumbnailSize::Normal)?
 Ok(None)
 ```
 
-The exact API should be shaped by implementation, but applications should not need to know the hash filename algorithm, cache directory layout, or PNG metadata keys directly. `computed_path` is available for diagnostics or reports, while validated PNG bytes lookup can return display-grade validated PNG bytes rather than asking the caller to reopen a path and reparse metadata. A cache miss is returned to the caller; lookup does not perform rendering, and callers that render a thumbnail use the separate install flow. The example uses a safety-oriented shared policy that can decline standard-allowed shared thumbnails with incomplete freshness metadata. Applications that intentionally accept shared thumbnails with incomplete freshness metadata should pass an explicit shared policy tied to their own trust or freshness model.
+Applications must not need to know the hash filename algorithm, cache directory layout, or PNG metadata keys directly. `computed_path` is available for diagnostics or reports, while validated PNG bytes lookup can return display-grade validated PNG bytes rather than asking the caller to reopen a path and reparse metadata. A cache miss is returned to the caller; lookup does not perform rendering, and callers that render a thumbnail use the separate install flow. The example uses a safety-oriented shared policy that can decline standard-allowed shared thumbnails with incomplete freshness metadata. Applications that intentionally accept shared thumbnails with incomplete freshness metadata should pass an explicit shared policy tied to their own trust or freshness model.
 
 ## Failure Entries
 
