@@ -21,7 +21,7 @@ Or add the dependency manually:
 
 ```toml
 [dependencies]
-xdg-thumbnail = "0.1.0"
+xdg-thumbnail = "0.2.0"
 ```
 
 ## Scope
