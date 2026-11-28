@@ -5,7 +5,8 @@ use base64::Engine;
 use clap::{CommandFactory, Parser, ValueEnum, error::ErrorKind};
 use serde::Serialize;
 use std::collections::HashSet;
-use std::io::Write;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -627,6 +628,34 @@ fn decide_invalid(
     Verdict::skip(Some("unreadable-entry"))
 }
 
+/// Mirrors the library's cache-entry buffer limit: prune re-reads an inspected entry to validate it
+/// against the original and must not buffer more than the library would.
+const MAX_CACHE_ENTRY_BYTES: usize = 256 * 1024 * 1024;
+
+enum CacheEntryBytes {
+    Bytes(Vec<u8>),
+    TooLarge,
+    Unreadable(std::io::Error),
+}
+
+fn read_cache_entry(path: &Path) -> CacheEntryBytes {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) => return CacheEntryBytes::Unreadable(error),
+    };
+    let mut bytes = Vec::new();
+    if let Err(error) = file
+        .take(MAX_CACHE_ENTRY_BYTES.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)
+    {
+        return CacheEntryBytes::Unreadable(error);
+    }
+    if bytes.len() > MAX_CACHE_ENTRY_BYTES {
+        return CacheEntryBytes::TooLarge;
+    }
+    CacheEntryBytes::Bytes(bytes)
+}
+
 fn evaluate_local_file(
     context: &EntryContext<'_>,
     uri: &PersonalOriginalUri,
@@ -645,9 +674,10 @@ fn evaluate_local_file(
             return Verdict::unverifiable(read_error.to_string());
         }
     };
-    let bytes = match std::fs::read(context.entry.path()) {
-        Ok(bytes) => bytes,
-        Err(read_error) => {
+    let bytes = match read_cache_entry(context.entry.path()) {
+        CacheEntryBytes::Bytes(bytes) => bytes,
+        CacheEntryBytes::TooLarge => return Verdict::skip(Some("resource-limit-exceeded")),
+        CacheEntryBytes::Unreadable(read_error) => {
             record_nonfatal_error(summary);
             return Verdict::unreadable(read_error.to_string());
         }
