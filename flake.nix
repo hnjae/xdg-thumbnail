@@ -79,11 +79,9 @@
               cargoArtifacts = lintAndTest;
               doCheck = false;
 
-              nativeBuildInputs = [
+              nativeBuildInputs = lib.flatten [
                 pkgs.installShellFiles
-              ]
-              ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-                pkgs.makeWrapper
+                (lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.makeWrapper ])
               ];
 
               postInstall = ''
