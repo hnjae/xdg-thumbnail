@@ -25,26 +25,31 @@ pub enum CacheNamespace {
 }
 
 impl CacheNamespace {
-    pub(crate) fn join_under(&self, root: &Path, filename: &str) -> PathBuf {
+    /// Returns the cache directory for this namespace under `root`.
+    pub(crate) fn directory_under(&self, root: &Path) -> PathBuf {
         match self {
-            Self::Size(size) => root.join(size.directory_name()).join(filename),
-            Self::Failure(namespace) => root.join("fail").join(namespace.as_str()).join(filename),
+            Self::Size(size) => root.join(size.directory_name()),
+            Self::Failure(namespace) => root.join("fail").join(namespace.as_str()),
         }
+    }
+
+    pub(crate) fn join_under(&self, root: &Path, filename: &str) -> PathBuf {
+        self.directory_under(root).join(filename)
     }
 
     /// Returns the relative cache directory for this namespace.
     #[must_use]
     pub fn relative_directory(&self) -> String {
-        match self {
-            Self::Size(size) => size.directory_name().to_owned(),
-            Self::Failure(namespace) => format!("fail/{}", namespace.as_str()),
-        }
+        self.to_string()
     }
 }
 
 impl fmt::Display for CacheNamespace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.relative_directory())
+        match self {
+            Self::Size(size) => f.write_str(size.directory_name()),
+            Self::Failure(namespace) => write!(f, "fail/{namespace}"),
+        }
     }
 }
 

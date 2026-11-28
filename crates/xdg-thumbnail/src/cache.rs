@@ -132,11 +132,9 @@ impl PersonalCacheRoot {
         uri: &PersonalOriginalUri,
         namespace: &CacheNamespace,
     ) -> CacheEntryHandle {
-        let cache_dir = match namespace {
-            CacheNamespace::Size(size) => self.path.join(size.directory_name()),
-            CacheNamespace::Failure(namespace) => self.path.join("fail").join(namespace.as_str()),
-        };
-        CacheEntryHandle::new(cache_dir, self.cache_entry_path(uri, namespace))
+        let cache_dir = namespace.directory_under(&self.path);
+        let path = cache_dir.join(uri.thumbnail_file_name());
+        CacheEntryHandle::new(cache_dir, path)
     }
 
     /// Returns a validated personal-cache path for integrations that must pass a filename.
@@ -717,11 +715,11 @@ impl PersonalCacheRoot {
                 source,
             )
         })?;
-        fs::rename(temp.path(), path).map_err(|source| {
+        temp.persist(path).map_err(|error| {
             ThumbnailError::io(
                 "publish thumbnail cache entry",
                 Some(path.to_owned()),
-                source,
+                error.error,
             )
         })?;
         Ok(())
@@ -1057,7 +1055,7 @@ fn missing_required_shared_metadata_problems(
             ),
         );
     }
-    if matches!(metadata.thumb_mtime_result(), Ok(None)) {
+    if matches!(metadata.try_thumb_mtime(), Ok(None)) {
         push_problem(
             &mut problems,
             metadata_problem(
@@ -2526,8 +2524,8 @@ impl DisplayThumbnailRgba8LookupEntry {
 
     /// Returns whether the display pixels came from a larger namespace than requested.
     #[must_use]
-    pub const fn is_derived(&self) -> bool {
-        self.requested_size as u8 != self.source_size as u8
+    pub fn is_derived(&self) -> bool {
+        self.requested_size != self.source_size
     }
 
     /// Returns the decoded display width in pixels.

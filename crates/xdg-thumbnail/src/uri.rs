@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
+use std::ffi::OsString;
 use std::fmt;
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::{Result, ThumbnailError};
@@ -96,6 +97,36 @@ impl PersonalOriginalUri {
         validate_uri_path_text(path.as_bytes(), true)?;
         let path_bytes = percent_decode_bytes(path.as_bytes())?;
         Self::from_absolute_path_bytes(&path_bytes)
+    }
+
+    /// Converts this identity back to the local filesystem path it was built from.
+    ///
+    /// This is the inverse of [`Self::from_local_file_uri`]. It returns `None` when the identity
+    /// is not a directly local `file:` URI: a non-file scheme, a remote authority, or a relative
+    /// path.
+    #[must_use]
+    pub fn to_local_path(&self) -> Option<PathBuf> {
+        let (scheme, rest) = self.value.split_once(':')?;
+        if !scheme.eq_ignore_ascii_case("file") {
+            return None;
+        }
+        let mut path = String::new();
+        match rest.strip_prefix("//") {
+            Some(authority_and_path) => {
+                let (authority, tail) = authority_and_path.split_once('/')?;
+                if !(authority.is_empty() || authority.eq_ignore_ascii_case("localhost")) {
+                    return None;
+                }
+                path.push('/');
+                path.push_str(tail);
+            }
+            None => path.push_str(rest),
+        }
+        if !path.starts_with('/') {
+            return None;
+        }
+        let bytes = percent_decode_bytes(path.as_bytes()).ok()?;
+        Some(PathBuf::from(OsString::from_vec(bytes)))
     }
 
     /// Accepts caller-selected non-file absolute thumbnail URI identity text and preserves it exactly.

@@ -228,7 +228,7 @@ impl PersonalCacheRoot {
         let mut inspections = Vec::new();
         for &size in sizes {
             let namespace = CacheNamespace::Size(size);
-            let dir = self.as_path().join(size.directory_name());
+            let dir = namespace.directory_under(self.as_path());
             inspect_namespace_dir(
                 &dir,
                 &namespace,
@@ -500,7 +500,7 @@ fn inspect_required_metadata(
             ),
         },
     }
-    match metadata.thumb_mtime_result() {
+    match metadata.try_thumb_mtime() {
         Ok(Some(_)) => {}
         Ok(None) => push_problem(
             problems,
@@ -517,7 +517,7 @@ fn inspect_required_metadata(
             ),
         ),
     }
-    if metadata.thumb_size_result().is_err() {
+    if metadata.try_thumb_size().is_err() {
         push_problem(
             problems,
             metadata_problem(

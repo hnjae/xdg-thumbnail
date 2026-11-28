@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use xdg_thumbnail::{PersonalOriginalUri, SharedRelativeOriginalUri};
@@ -97,6 +97,45 @@ fn textual_local_file_uri_normalizes_localhost_only() {
     assert!(PersonalOriginalUri::from_local_file_uri("file://server/share/photo.png").is_err());
     assert!(PersonalOriginalUri::from_local_file_uri("file:///home/alice/My Photo.png").is_err());
     assert!(PersonalOriginalUri::from_local_file_uri("file:///home/alice/has#hash.png").is_err());
+}
+
+#[test]
+fn local_uri_round_trips_back_to_path_bytes() {
+    let cases: &[&[u8]] = &[
+        b"/home/alice/photo.png",
+        b"/home/alice/My Photo.png",
+        b"/home/alice/100%.png",
+        b"/home/alice/has#hash?query.png",
+        b"/tmp/\xFF.png",
+    ];
+
+    for path in cases {
+        let uri = PersonalOriginalUri::from_absolute_path_bytes(path).unwrap();
+        assert_eq!(
+            uri.to_local_path(),
+            Some(PathBuf::from(OsString::from_vec(path.to_vec())))
+        );
+    }
+
+    let localhost =
+        PersonalOriginalUri::from_local_file_uri("file://localhost/home/alice/photo.png").unwrap();
+    assert_eq!(
+        localhost.to_local_path().unwrap(),
+        Path::new("/home/alice/photo.png")
+    );
+
+    let path_only = PersonalOriginalUri::from_local_file_uri("file:/home/alice/photo.png").unwrap();
+    assert_eq!(
+        path_only.to_local_path().unwrap(),
+        Path::new("/home/alice/photo.png")
+    );
+}
+
+#[test]
+fn non_file_uri_has_no_local_path() {
+    let remote = PersonalOriginalUri::from_non_file_uri("smb://server/share/photo.png").unwrap();
+
+    assert_eq!(remote.to_local_path(), None);
 }
 
 #[test]

@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
+
+fn io_location(context: &str, path: Option<&Path>) -> String {
+    path.map_or_else(
+        || context.to_owned(),
+        |path| format!("{context} {}", path.display()),
+    )
+}
 
 /// Problem found in an explicitly supplied cache root path.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -92,7 +99,7 @@ pub enum ThumbnailError {
         problem: CacheDirectoryProblem,
     },
     /// Filesystem I/O failed.
-    #[error("{context}: {source}")]
+    #[error("{}: {source}", io_location(context, path.as_deref()))]
     #[non_exhaustive]
     Io {
         /// Operation that failed.

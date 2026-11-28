@@ -82,6 +82,10 @@ fn local_original_open_errors_carry_the_failing_path() {
             ..
         } if path == &missing
     ));
+    assert!(
+        error.to_string().contains(&missing.display().to_string()),
+        "error message should name the failing path: {error}"
+    );
 }
 
 #[test]

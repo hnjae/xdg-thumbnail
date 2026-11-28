@@ -352,10 +352,6 @@ impl ThumbnailMetadata {
         self.get("Thumb::MTime").map(parse_thumb_mtime).transpose()
     }
 
-    pub(crate) fn thumb_mtime_result(&self) -> Result<Option<UnixMtimeSeconds>> {
-        self.try_thumb_mtime()
-    }
-
     /// Returns parsed `Thumb::Size`, or `None` when it is missing or syntactically invalid.
     #[must_use]
     pub fn thumb_size_lossy(&self) -> Option<u64> {
@@ -369,10 +365,6 @@ impl ThumbnailMetadata {
     /// Returns an error when `Thumb::Size` is present but is not an unsigned integer.
     pub fn try_thumb_size(&self) -> Result<Option<u64>> {
         self.get("Thumb::Size").map(parse_thumb_size).transpose()
-    }
-
-    pub(crate) fn thumb_size_result(&self) -> Result<Option<u64>> {
-        self.try_thumb_size()
     }
 
     /// Returns `Thumb::Mimetype` when present.
@@ -736,7 +728,7 @@ pub fn validate_shared_thumbnail(
         None => incomplete = true,
     }
 
-    match (metadata.thumb_mtime_result(), original.mtime()) {
+    match (metadata.try_thumb_mtime(), original.mtime()) {
         (Ok(Some(stored)), Some(expected)) if stored == expected => {}
         (Ok(Some(_)), Some(_)) => push_problem(
             &mut problems,
@@ -756,12 +748,7 @@ pub fn validate_shared_thumbnail(
         ),
     }
 
-    compare_optional_size(
-        &mut problems,
-        metadata,
-        original.original_byte_size(),
-        false,
-    );
+    compare_optional_size(&mut problems, metadata, original.original_byte_size());
 
     if !problems.is_empty() {
         SharedValidationOutcome::Invalid(problems)
@@ -804,7 +791,7 @@ fn compare_personal_metadata(
         ),
     }
 
-    match metadata.thumb_mtime_result() {
+    match metadata.try_thumb_mtime() {
         Ok(Some(mtime)) if mtime == original.mtime() => {}
         Ok(Some(_)) => push_problem(
             problems,
@@ -829,29 +816,21 @@ fn compare_personal_metadata(
         ),
     }
 
-    compare_optional_size(problems, metadata, original.original_byte_size(), false);
+    compare_optional_size(problems, metadata, original.original_byte_size());
 }
 
 fn compare_optional_size(
     problems: &mut Vec<CacheEntryProblem>,
     metadata: &ThumbnailMetadata,
     expected: Option<u64>,
-    missing_is_problem: bool,
 ) {
-    match (metadata.thumb_size_result(), expected) {
+    match (metadata.try_thumb_size(), expected) {
         (Ok(Some(stored)), Some(expected)) if stored == expected => {}
         (Ok(Some(_)), Some(_)) => push_problem(
             problems,
             metadata_problem(
                 ThumbnailMetadataKey::Size,
                 ThumbnailMetadataProblemKind::ValueMismatch,
-            ),
-        ),
-        (Ok(None), Some(_)) if missing_is_problem => push_problem(
-            problems,
-            metadata_problem(
-                ThumbnailMetadataKey::Size,
-                ThumbnailMetadataProblemKind::MissingRequired,
             ),
         ),
         (Ok(_), _) => {}
