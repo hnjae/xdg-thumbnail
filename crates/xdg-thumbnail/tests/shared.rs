@@ -204,6 +204,37 @@ fn shared_inspection_reports_read_only_facts_without_removal_handle() {
 }
 
 #[test]
+fn shared_inspection_reports_entries_above_the_buffer_limit() {
+    let temp = TempDir::new().unwrap();
+    let context =
+        SharedRepositoryContext::new(temp.path(), OsStr::from_bytes(b"picture.png")).unwrap();
+    let path = context.cache_entry_path(ThumbnailSize::Normal);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        shared_png(metadata("./picture.png", Some("42"), Some("12"))),
+    )
+    .unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(256 * 1024 * 1024 + 1)
+        .unwrap();
+
+    let inspections = context
+        .inspect_thumbnails(&[ThumbnailSize::Normal], original_metadata())
+        .unwrap();
+
+    assert_eq!(inspections.len(), 1);
+    assert_eq!(
+        inspections[0].outcome(),
+        &SharedCacheEntryOutcome::Invalid(vec![CacheEntryProblem::ResourceLimitExceeded])
+    );
+    assert!(inspections[0].metadata().is_none());
+}
+
+#[test]
 fn shared_validated_lookup_rejects_symlink_and_non_regular_entries() {
     let temp = TempDir::new().unwrap();
     let context =

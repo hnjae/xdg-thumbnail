@@ -10,10 +10,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
 use crate::inspection::{
-    CacheEntryInspection, NonstandardEntryPolicy, read_thumbnail_for_inspection,
+    CacheEntryInspection, InspectionRead, NonstandardEntryPolicy, read_thumbnail_for_inspection,
     thumbnail_timestamps, thumbnail_timestamps_from_metadata,
 };
-use crate::png::MAX_RENDERED_DECODE_BYTES;
+use crate::png::MAX_CACHE_ENTRY_BYTES;
 use crate::{
     AccessTimePreservation, CacheDirectoryProblem, CacheEntryHandle, CacheEntryProblem,
     CacheNamespace, CachePathProblem, CacheRootProblem, FailureNamespace, IoOperation,
@@ -875,17 +875,38 @@ impl SharedRepositoryContext {
                 vec![CacheEntryProblem::UnreadableEntry],
             ));
         }
-
-        let (read_result, preservation) = read_thumbnail_for_inspection(&path);
-        let timestamps = thumbnail_timestamps_from_metadata(&metadata, preservation);
-        let Ok(bytes) = read_result else {
+        if metadata.len() > MAX_CACHE_ENTRY_BYTES as u64 {
             return Some(invalid_shared_inspection(
                 self,
                 size,
                 path,
-                timestamps,
-                vec![CacheEntryProblem::UnreadableEntry],
+                thumbnail_timestamps_from_metadata(&metadata, AccessTimePreservation::NotNeeded),
+                vec![CacheEntryProblem::ResourceLimitExceeded],
             ));
+        }
+
+        let (read, preservation) = read_thumbnail_for_inspection(&path);
+        let timestamps = thumbnail_timestamps_from_metadata(&metadata, preservation);
+        let bytes = match read {
+            InspectionRead::Bytes(bytes) => bytes,
+            InspectionRead::Unreadable => {
+                return Some(invalid_shared_inspection(
+                    self,
+                    size,
+                    path,
+                    timestamps,
+                    vec![CacheEntryProblem::UnreadableEntry],
+                ));
+            }
+            InspectionRead::TooLarge => {
+                return Some(invalid_shared_inspection(
+                    self,
+                    size,
+                    path,
+                    timestamps,
+                    vec![CacheEntryProblem::ResourceLimitExceeded],
+                ));
+            }
         };
 
         let (outcome, metadata) = match parse_thumbnail_for_validation(&bytes) {
@@ -1853,13 +1874,6 @@ fn only_unverifiable_original(problems: &[CacheEntryProblem]) -> bool {
             .iter()
             .all(|problem| *problem == CacheEntryProblem::UnverifiableOriginal)
 }
-
-/// Upper bound on a cache entry buffered from disk.
-///
-/// The decoder refuses thumbnails whose decoded buffer exceeds [`MAX_RENDERED_DECODE_BYTES`], and a
-/// valid thumbnail is far smaller than either bound, so an entry above this size is refused before
-/// it is buffered.
-const MAX_CACHE_ENTRY_BYTES: usize = MAX_RENDERED_DECODE_BYTES;
 
 enum CacheEntryRead {
     Missing,

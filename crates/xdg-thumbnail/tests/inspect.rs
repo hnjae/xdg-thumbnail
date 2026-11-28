@@ -14,7 +14,8 @@ use xdg_thumbnail::{
     AccessTimePreservation, CacheEntryInspectionOutcome, CacheEntryProblem, CacheNamespace,
     FailureNamespace, NonstandardEntryPolicy, OriginalUriIdentity, PersonalCacheRoot,
     PersonalOriginalIdentity, PersonalOriginalUri, ReadablePersonalOriginalIdentity,
-    ThumbnailMetadataKey, ThumbnailMetadataProblem, ThumbnailMetadataProblemKind, ThumbnailSize,
+    ThumbnailError, ThumbnailMetadataKey, ThumbnailMetadataProblem, ThumbnailMetadataProblemKind,
+    ThumbnailSize,
 };
 
 #[test]
@@ -255,8 +256,74 @@ fn cache_entry_handles_remove_files_without_following_symlinks() {
         .pop()
         .unwrap()
         .into_handle();
-    assert!(symlink_handle.remove().is_err());
+    assert!(matches!(
+        symlink_handle.remove(),
+        Err(ThumbnailError::UnsafeRemoval { .. })
+    ));
     assert!(outside.exists());
+}
+
+#[test]
+fn inspected_handles_refuse_entries_replaced_after_inspection() {
+    let temp = TempDir::new().unwrap();
+    let root = PersonalCacheRoot::new(temp.path().join("thumbnails")).unwrap();
+    let original = readable_original();
+    let installed = root
+        .install_thumbnail_returning_png_bytes(
+            &original,
+            ThumbnailSize::Normal,
+            &png_without_metadata(2, 1),
+        )
+        .unwrap();
+    let handle = root
+        .inspect_thumbnails(&[ThumbnailSize::Normal], NonstandardEntryPolicy::Exclude)
+        .unwrap()
+        .pop()
+        .unwrap()
+        .into_handle();
+
+    // Replacing the entry through rename gives it a new inode, like another process's atomic
+    // install would.
+    let replacement = installed.path().with_extension("replacement");
+    std::fs::write(&replacement, png_without_metadata(2, 1)).unwrap();
+    std::fs::rename(&replacement, installed.path()).unwrap();
+
+    assert!(matches!(
+        handle.remove(),
+        Err(ThumbnailError::UnsafeRemoval { .. })
+    ));
+    assert!(installed.path().exists());
+}
+
+#[test]
+fn inspection_reports_entries_above_the_buffer_limit() {
+    let temp = TempDir::new().unwrap();
+    let root = PersonalCacheRoot::new(temp.path().join("thumbnails")).unwrap();
+    let original = readable_original();
+    let installed = root
+        .install_thumbnail_returning_png_bytes(
+            &original,
+            ThumbnailSize::Normal,
+            &png_without_metadata(2, 1),
+        )
+        .unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(installed.path())
+        .unwrap()
+        .set_len(256 * 1024 * 1024 + 1)
+        .unwrap();
+
+    let entries = root
+        .inspect_thumbnails(&[ThumbnailSize::Normal], NonstandardEntryPolicy::Exclude)
+        .unwrap();
+
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].outcome(),
+        &CacheEntryInspectionOutcome::Invalid(vec![CacheEntryProblem::ResourceLimitExceeded])
+    );
+    assert!(entries[0].metadata().is_none());
 }
 
 #[test]
@@ -286,7 +353,10 @@ fn explicit_personal_cache_entry_handles_remove_computed_entries() {
     symlink(&outside, &symlink_path).unwrap();
 
     let symlink_handle = root.cache_entry_handle(original.identity().uri(), &namespace);
-    assert!(symlink_handle.remove().is_err());
+    assert!(matches!(
+        symlink_handle.remove(),
+        Err(ThumbnailError::UnsafeRemoval { .. })
+    ));
     assert!(outside.exists());
 }
 

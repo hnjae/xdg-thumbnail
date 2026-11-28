@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use std::os::unix::fs::MetadataExt;
 
+use crate::png::MAX_CACHE_ENTRY_BYTES;
 use crate::{
     CacheEntryProblem, CacheNamespace, FailureNamespace, IoOperation, ParsedThumbnailPng,
     PersonalCacheRoot, PersonalOriginalUri, Result, SharedRelativeOriginalUri, ThumbnailError,
@@ -185,24 +186,39 @@ pub struct CacheEntryInspectionParts {
     pub handle: CacheEntryHandle,
 }
 
+/// File identity recorded when an entry was inspected.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FileIdentity {
+    device: u64,
+    inode: u64,
+}
+
 /// A handle for a discovered cache entry.
 #[derive(Debug, Eq, PartialEq)]
 pub struct CacheEntryHandle {
     cache_dir: PathBuf,
     path: PathBuf,
+    identity: Option<FileIdentity>,
 }
 
 impl CacheEntryHandle {
     pub(crate) const fn new(cache_dir: PathBuf, path: PathBuf) -> Self {
-        Self { cache_dir, path }
+        Self {
+            cache_dir,
+            path,
+            identity: None,
+        }
     }
 
-    /// Removes the handled entry after containment and symlink checks.
+    /// Removes the handled entry after containment, symlink, and identity checks.
+    ///
+    /// A handle produced by inspection also refuses to remove a file that replaced the inspected
+    /// entry after inspection.
     ///
     /// # Errors
     ///
-    /// Returns an error when the handled path no longer passes containment or symlink safety checks
-    /// or when filesystem removal fails.
+    /// Returns an error when the handled path no longer passes containment, symlink, or
+    /// inspected-identity checks or when filesystem removal fails.
     pub fn remove(self) -> Result<()> {
         remove_cache_entry_handle(&self)
     }
@@ -348,6 +364,7 @@ fn inspect_namespace_dir(
         let handle = CacheEntryHandle {
             cache_dir: dir.to_owned(),
             path: path.clone(),
+            identity: None,
         };
         if standard {
             inspections.push(inspect_cache_entry(
@@ -395,7 +412,7 @@ const fn invalid_inspection(
 fn inspect_cache_entry(
     path: PathBuf,
     namespace: CacheNamespace,
-    handle: CacheEntryHandle,
+    mut handle: CacheEntryHandle,
     successful_size: Option<ThumbnailSize>,
 ) -> CacheEntryInspection {
     let mut timestamps = thumbnail_timestamps(&path, AccessTimePreservation::NotNeeded);
@@ -418,17 +435,42 @@ fn inspect_cache_entry(
             vec![CacheEntryProblem::UnreadableEntry],
         );
     }
-
-    let (read_result, preservation) = read_thumbnail_for_inspection(&path);
-    timestamps = thumbnail_timestamps_from_metadata(&metadata, preservation);
-    let Ok(bytes) = read_result else {
+    handle.identity = Some(FileIdentity {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    });
+    if metadata.len() > MAX_CACHE_ENTRY_BYTES as u64 {
         return invalid_inspection(
             path,
             namespace,
             handle,
             timestamps,
-            vec![CacheEntryProblem::UnreadableEntry],
+            vec![CacheEntryProblem::ResourceLimitExceeded],
         );
+    }
+
+    let (read, preservation) = read_thumbnail_for_inspection(&path);
+    timestamps = thumbnail_timestamps_from_metadata(&metadata, preservation);
+    let bytes = match read {
+        InspectionRead::Bytes(bytes) => bytes,
+        InspectionRead::Unreadable => {
+            return invalid_inspection(
+                path,
+                namespace,
+                handle,
+                timestamps,
+                vec![CacheEntryProblem::UnreadableEntry],
+            );
+        }
+        InspectionRead::TooLarge => {
+            return invalid_inspection(
+                path,
+                namespace,
+                handle,
+                timestamps,
+                vec![CacheEntryProblem::ResourceLimitExceeded],
+            );
+        }
     };
 
     let parsed = match ParsedThumbnailPng::parse(&bytes) {
@@ -554,48 +596,55 @@ fn inspect_filename_uri_match(
     }
 }
 
+/// Outcome of reading a cache entry for policy-neutral inspection.
+pub(crate) enum InspectionRead {
+    /// The entry was read completely.
+    Bytes(Vec<u8>),
+    /// The entry could not be opened or read.
+    Unreadable,
+    /// The entry is larger than [`MAX_CACHE_ENTRY_BYTES`] and was not buffered.
+    TooLarge,
+}
+
 pub(crate) fn read_thumbnail_for_inspection(
     path: &Path,
-) -> (std::io::Result<Vec<u8>>, AccessTimePreservation) {
+) -> (InspectionRead, AccessTimePreservation) {
     read_thumbnail_for_inspection_unix(path)
 }
 
-fn read_thumbnail_for_inspection_unix(
-    path: &Path,
-) -> (std::io::Result<Vec<u8>>, AccessTimePreservation) {
+fn read_thumbnail_for_inspection_unix(path: &Path) -> (InspectionRead, AccessTimePreservation) {
     #[cfg(any(target_os = "linux", target_os = "fuchsia"))]
     {
         let flags = rustix::fs::OFlags::RDONLY
             | rustix::fs::OFlags::CLOEXEC
             | rustix::fs::OFlags::NOFOLLOW
             | rustix::fs::OFlags::NOATIME;
-        if let Ok(bytes) = read_thumbnail_with_flags(path, flags) {
-            return (Ok(bytes), AccessTimePreservation::Preserved);
+        if let Ok(read) = read_thumbnail_with_flags(path, flags) {
+            return (read, AccessTimePreservation::Preserved);
         }
     }
 
     read_thumbnail_and_restore_timestamps(path)
 }
 
-fn read_thumbnail_with_flags(path: &Path, flags: rustix::fs::OFlags) -> std::io::Result<Vec<u8>> {
+fn read_thumbnail_with_flags(
+    path: &Path,
+    flags: rustix::fs::OFlags,
+) -> std::io::Result<InspectionRead> {
     let fd =
         rustix::fs::open(path, flags, rustix::fs::Mode::empty()).map_err(std::io::Error::from)?;
     let mut file = File::from(fd);
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
+    read_capped(&mut file)
 }
 
-fn read_thumbnail_and_restore_timestamps(
-    path: &Path,
-) -> (std::io::Result<Vec<u8>>, AccessTimePreservation) {
+fn read_thumbnail_and_restore_timestamps(path: &Path) -> (InspectionRead, AccessTimePreservation) {
     let flags =
         rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW;
     let fd = match rustix::fs::open(path, flags, rustix::fs::Mode::empty()) {
         Ok(fd) => fd,
-        Err(error) => {
+        Err(_error) => {
             return (
-                Err(std::io::Error::from(error)),
+                InspectionRead::Unreadable,
                 AccessTimePreservation::Unsupported,
             );
         }
@@ -603,19 +652,40 @@ fn read_thumbnail_and_restore_timestamps(
     let mut file = File::from(fd);
     let timestamps = match file.metadata() {
         Ok(metadata) => timestamps_from_unix_metadata(&metadata),
-        Err(error) => return (Err(error), AccessTimePreservation::Unsupported),
+        Err(_error) => {
+            return (
+                InspectionRead::Unreadable,
+                AccessTimePreservation::Unsupported,
+            );
+        }
     };
-    let mut bytes = Vec::new();
-    if let Err(error) = file.read_to_end(&mut bytes) {
-        return (Err(error), AccessTimePreservation::Unsupported);
-    }
+    let read = match read_capped(&mut file) {
+        Ok(read) => read,
+        Err(_error) => {
+            return (
+                InspectionRead::Unreadable,
+                AccessTimePreservation::Unsupported,
+            );
+        }
+    };
 
     let preservation = if rustix::fs::futimens(&file, &timestamps).is_ok() {
         AccessTimePreservation::Preserved
     } else {
         AccessTimePreservation::NotPreserved
     };
-    (Ok(bytes), preservation)
+    (read, preservation)
+}
+
+fn read_capped(file: &mut File) -> std::io::Result<InspectionRead> {
+    let mut bytes = Vec::new();
+    (&mut *file)
+        .take(MAX_CACHE_ENTRY_BYTES.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CACHE_ENTRY_BYTES {
+        return Ok(InspectionRead::TooLarge);
+    }
+    Ok(InspectionRead::Bytes(bytes))
 }
 
 fn timestamps_from_unix_metadata(metadata: &fs::Metadata) -> rustix::fs::Timestamps {
@@ -670,6 +740,10 @@ fn is_standard_thumbnail_filename(name: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+#[expect(
+    clippy::useless_conversion,
+    reason = "device and inode numbers are not u64 on every Unix target"
+)]
 fn remove_cache_entry_handle(handle: &CacheEntryHandle) -> Result<()> {
     let filename = handle
         .path
@@ -719,6 +793,15 @@ fn remove_cache_entry_handle(handle: &CacheEntryHandle) -> Result<()> {
         return Err(ThumbnailError::unsafe_removal(
             "entry is not a regular file",
         ));
+    }
+    if let Some(identity) = handle.identity {
+        let unchanged = u64::try_from(stat.st_dev).is_ok_and(|device| device == identity.device)
+            && u64::try_from(stat.st_ino).is_ok_and(|inode| inode == identity.inode);
+        if !unchanged {
+            return Err(ThumbnailError::unsafe_removal(
+                "entry was replaced after inspection",
+            ));
+        }
     }
 
     rustix::fs::unlinkat(&dir, filename, rustix::fs::AtFlags::empty()).map_err(|source| {

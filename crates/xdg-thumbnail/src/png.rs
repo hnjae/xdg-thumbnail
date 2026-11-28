@@ -14,6 +14,13 @@ use crate::{
 const MAX_RENDERED_PIXELS: u64 = 16_777_216;
 pub(crate) const MAX_RENDERED_DECODE_BYTES: usize = 256 * 1024 * 1024;
 
+/// Upper bound on a cache entry buffered from disk.
+///
+/// The decoder refuses thumbnails whose decoded buffer exceeds [`MAX_RENDERED_DECODE_BYTES`], and a
+/// valid thumbnail is far smaller than either bound, so an entry above this size is refused before
+/// it is buffered.
+pub(crate) const MAX_CACHE_ENTRY_BYTES: usize = MAX_RENDERED_DECODE_BYTES;
+
 /// Explicit raw pixel format accepted by raw thumbnail install APIs.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
