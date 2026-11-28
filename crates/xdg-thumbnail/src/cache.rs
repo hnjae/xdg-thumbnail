@@ -153,18 +153,12 @@ impl PersonalCacheRoot {
         original: &ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
     ) -> Result<PersonalThumbnailLookup<ThumbnailPathLookupEntry>> {
-        match self.lookup_thumbnail_entry(original, size)? {
-            PersonalThumbnailLookup::Valid(entry) => {
-                Ok(PersonalThumbnailLookup::Valid(ThumbnailPathLookupEntry {
-                    path: entry.path,
-                    metadata: entry.metadata,
-                }))
-            }
-            PersonalThumbnailLookup::Missing => Ok(PersonalThumbnailLookup::Missing),
-            PersonalThumbnailLookup::Invalid(problems) => {
-                Ok(PersonalThumbnailLookup::Invalid(problems))
-            }
-        }
+        Ok(self
+            .lookup_thumbnail_entry(original, size)?
+            .map_valid(|entry| ThumbnailPathLookupEntry {
+                path: entry.path,
+                metadata: entry.metadata,
+            }))
     }
 
     /// Returns exact validated PNG bytes from the personal thumbnail cache.
@@ -180,19 +174,13 @@ impl PersonalCacheRoot {
         original: &ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
     ) -> Result<PersonalThumbnailLookup<ThumbnailPngBytesLookupEntry>> {
-        match self.lookup_thumbnail_entry(original, size)? {
-            PersonalThumbnailLookup::Valid(entry) => Ok(PersonalThumbnailLookup::Valid(
-                ThumbnailPngBytesLookupEntry {
-                    path: entry.path,
-                    bytes: entry.bytes,
-                    metadata: entry.metadata,
-                },
-            )),
-            PersonalThumbnailLookup::Missing => Ok(PersonalThumbnailLookup::Missing),
-            PersonalThumbnailLookup::Invalid(problems) => {
-                Ok(PersonalThumbnailLookup::Invalid(problems))
-            }
-        }
+        Ok(self
+            .lookup_thumbnail_entry(original, size)?
+            .map_valid(|entry| ThumbnailPngBytesLookupEntry {
+                path: entry.path,
+                bytes: entry.bytes,
+                metadata: entry.metadata,
+            }))
     }
 
     /// Returns decoded tightly packed RGBA8 pixels from the personal thumbnail cache.
@@ -209,15 +197,10 @@ impl PersonalCacheRoot {
         original: &ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
     ) -> Result<PersonalThumbnailLookup<ThumbnailRgba8LookupEntry>> {
-        match self.lookup_thumbnail_entry(original, size)? {
-            PersonalThumbnailLookup::Valid(entry) => Ok(PersonalThumbnailLookup::Valid(
-                rgba8_lookup_entry_from_parts(entry.path, &entry.bytes, entry.metadata)?,
-            )),
-            PersonalThumbnailLookup::Missing => Ok(PersonalThumbnailLookup::Missing),
-            PersonalThumbnailLookup::Invalid(problems) => {
-                Ok(PersonalThumbnailLookup::Invalid(problems))
-            }
-        }
+        self.lookup_thumbnail_entry(original, size)?
+            .map_valid_fallible(|entry| {
+                rgba8_lookup_entry_from_parts(entry.path, &entry.bytes, entry.metadata)
+            })
     }
 
     /// Returns decoded RGBA8 display pixels, falling back to larger personal-cache namespaces.
@@ -236,20 +219,17 @@ impl PersonalCacheRoot {
     ) -> Result<PersonalThumbnailLookup<DisplayThumbnailRgba8LookupEntry>> {
         for source_size in display_candidate_sizes(size) {
             match self.lookup_thumbnail_entry(original, source_size)? {
-                PersonalThumbnailLookup::Valid(entry) => {
-                    return Ok(PersonalThumbnailLookup::Valid(
+                PersonalThumbnailLookup::Missing => {}
+                lookup => {
+                    return lookup.map_valid_fallible(|entry| {
                         display_rgba8_lookup_entry_from_parts(
                             entry.path,
                             &entry.bytes,
                             entry.metadata,
                             size,
                             source_size,
-                        )?,
-                    ));
-                }
-                PersonalThumbnailLookup::Missing => {}
-                PersonalThumbnailLookup::Invalid(problems) => {
-                    return Ok(PersonalThumbnailLookup::Invalid(problems));
+                        )
+                    });
                 }
             }
         }
@@ -330,21 +310,15 @@ impl PersonalCacheRoot {
         original: &ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
     ) -> Result<PersonalThumbnailLookup<MaterializedThumbnailPath>> {
-        match self.materialize_thumbnail_from_larger_cache_entry(original, size)? {
-            PersonalThumbnailLookup::Valid(entry) => {
-                Ok(PersonalThumbnailLookup::Valid(MaterializedThumbnailPath {
-                    target_path: entry.target_path,
-                    source_path: entry.source_path,
-                    requested_size: entry.requested_size,
-                    source_size: entry.source_size,
-                    written: entry.written,
-                }))
-            }
-            PersonalThumbnailLookup::Missing => Ok(PersonalThumbnailLookup::Missing),
-            PersonalThumbnailLookup::Invalid(problems) => {
-                Ok(PersonalThumbnailLookup::Invalid(problems))
-            }
-        }
+        Ok(self
+            .materialize_thumbnail_from_larger_cache_entry(original, size)?
+            .map_valid(|entry| MaterializedThumbnailPath {
+                target_path: entry.target_path,
+                source_path: entry.source_path,
+                requested_size: entry.requested_size,
+                source_size: entry.source_size,
+                written: entry.written,
+            }))
     }
 
     /// Materializes the requested personal-cache namespace and returns final target PNG bytes.
@@ -357,22 +331,16 @@ impl PersonalCacheRoot {
         original: &ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
     ) -> Result<PersonalThumbnailLookup<MaterializedThumbnailPngBytes>> {
-        match self.materialize_thumbnail_from_larger_cache_entry(original, size)? {
-            PersonalThumbnailLookup::Valid(entry) => Ok(PersonalThumbnailLookup::Valid(
-                MaterializedThumbnailPngBytes {
-                    target_path: entry.target_path,
-                    source_path: entry.source_path,
-                    requested_size: entry.requested_size,
-                    source_size: entry.source_size,
-                    written: entry.written,
-                    bytes: entry.bytes,
-                },
-            )),
-            PersonalThumbnailLookup::Missing => Ok(PersonalThumbnailLookup::Missing),
-            PersonalThumbnailLookup::Invalid(problems) => {
-                Ok(PersonalThumbnailLookup::Invalid(problems))
-            }
-        }
+        Ok(self
+            .materialize_thumbnail_from_larger_cache_entry(original, size)?
+            .map_valid(|entry| MaterializedThumbnailPngBytes {
+                target_path: entry.target_path,
+                source_path: entry.source_path,
+                requested_size: entry.requested_size,
+                source_size: entry.source_size,
+                written: entry.written,
+                bytes: entry.bytes,
+            }))
     }
 
     /// Materializes a shared thumbnail into this personal cache and returns the target path.
@@ -389,33 +357,15 @@ impl PersonalCacheRoot {
         original_facts: SharedOriginalFacts,
         size: ThumbnailSize,
     ) -> Result<SharedThumbnailLookup<MaterializedThumbnailPath>> {
-        match self.materialize_shared_thumbnail_entry(shared, original_facts, size)? {
-            SharedThumbnailLookup::FullyVerified(entry) => Ok(
-                SharedThumbnailLookup::FullyVerified(MaterializedThumbnailPath {
-                    target_path: entry.target_path,
-                    source_path: entry.source_path,
-                    requested_size: entry.requested_size,
-                    source_size: entry.source_size,
-                    written: entry.written,
-                }),
-            ),
-            SharedThumbnailLookup::MetadataIncomplete(entry) => Ok(
-                SharedThumbnailLookup::MetadataIncomplete(MaterializedThumbnailPath {
-                    target_path: entry.target_path,
-                    source_path: entry.source_path,
-                    requested_size: entry.requested_size,
-                    source_size: entry.source_size,
-                    written: entry.written,
-                }),
-            ),
-            SharedThumbnailLookup::Missing => Ok(SharedThumbnailLookup::Missing),
-            SharedThumbnailLookup::Invalid(problems) => {
-                Ok(SharedThumbnailLookup::Invalid(problems))
-            }
-            SharedThumbnailLookup::Unverifiable(problems) => {
-                Ok(SharedThumbnailLookup::Unverifiable(problems))
-            }
-        }
+        Ok(self
+            .materialize_shared_thumbnail_entry(shared, original_facts, size)?
+            .map_valid(|entry| MaterializedThumbnailPath {
+                target_path: entry.target_path,
+                source_path: entry.source_path,
+                requested_size: entry.requested_size,
+                source_size: entry.source_size,
+                written: entry.written,
+            }))
     }
 
     /// Materializes a shared thumbnail into this personal cache and returns final target PNG bytes.
@@ -432,35 +382,16 @@ impl PersonalCacheRoot {
         original_facts: SharedOriginalFacts,
         size: ThumbnailSize,
     ) -> Result<SharedThumbnailLookup<MaterializedThumbnailPngBytes>> {
-        match self.materialize_shared_thumbnail_entry(shared, original_facts, size)? {
-            SharedThumbnailLookup::FullyVerified(entry) => Ok(
-                SharedThumbnailLookup::FullyVerified(MaterializedThumbnailPngBytes {
-                    target_path: entry.target_path,
-                    source_path: entry.source_path,
-                    requested_size: entry.requested_size,
-                    source_size: entry.source_size,
-                    written: entry.written,
-                    bytes: entry.bytes,
-                }),
-            ),
-            SharedThumbnailLookup::MetadataIncomplete(entry) => Ok(
-                SharedThumbnailLookup::MetadataIncomplete(MaterializedThumbnailPngBytes {
-                    target_path: entry.target_path,
-                    source_path: entry.source_path,
-                    requested_size: entry.requested_size,
-                    source_size: entry.source_size,
-                    written: entry.written,
-                    bytes: entry.bytes,
-                }),
-            ),
-            SharedThumbnailLookup::Missing => Ok(SharedThumbnailLookup::Missing),
-            SharedThumbnailLookup::Invalid(problems) => {
-                Ok(SharedThumbnailLookup::Invalid(problems))
-            }
-            SharedThumbnailLookup::Unverifiable(problems) => {
-                Ok(SharedThumbnailLookup::Unverifiable(problems))
-            }
-        }
+        Ok(self
+            .materialize_shared_thumbnail_entry(shared, original_facts, size)?
+            .map_valid(|entry| MaterializedThumbnailPngBytes {
+                target_path: entry.target_path,
+                source_path: entry.source_path,
+                requested_size: entry.requested_size,
+                source_size: entry.source_size,
+                written: entry.written,
+                bytes: entry.bytes,
+            }))
     }
 
     fn install_thumbnail_entry(
@@ -540,51 +471,32 @@ impl PersonalCacheRoot {
         size: ThumbnailSize,
     ) -> Result<SharedThumbnailLookup<MaterializedPersonalEntry>> {
         let original = personal_identity_from_shared_facts(shared, original_facts)?;
-        let target_path = self.cache_entry_path(original.uri(), &CacheNamespace::Size(size));
         for source_size in display_candidate_sizes(size) {
             match shared.lookup_thumbnail_entry(source_size, original_facts)? {
-                SharedThumbnailLookup::FullyVerified(entry) => {
-                    let bytes = normalized_personal_thumbnail_from_cache_png(
-                        &entry.bytes,
-                        &original,
-                        size,
-                    )?;
-                    self.write_personal_entry(&target_path, &CacheNamespace::Size(size), &bytes)?;
-                    return Ok(SharedThumbnailLookup::FullyVerified(
-                        MaterializedPersonalEntry {
-                            target_path,
-                            source_path: entry.path,
-                            requested_size: size,
-                            source_size,
-                            written: true,
-                            bytes,
-                        },
-                    ));
-                }
-                SharedThumbnailLookup::MetadataIncomplete(entry) => {
-                    let bytes = normalized_personal_thumbnail_from_cache_png(
-                        &entry.bytes,
-                        &original,
-                        size,
-                    )?;
-                    self.write_personal_entry(&target_path, &CacheNamespace::Size(size), &bytes)?;
-                    return Ok(SharedThumbnailLookup::MetadataIncomplete(
-                        MaterializedPersonalEntry {
-                            target_path,
-                            source_path: entry.path,
-                            requested_size: size,
-                            source_size,
-                            written: true,
-                            bytes,
-                        },
-                    ));
-                }
                 SharedThumbnailLookup::Missing => {}
-                SharedThumbnailLookup::Invalid(problems) => {
-                    return Ok(SharedThumbnailLookup::Invalid(problems));
-                }
-                SharedThumbnailLookup::Unverifiable(problems) => {
-                    return Ok(SharedThumbnailLookup::Unverifiable(problems));
+                lookup => {
+                    return lookup.map_valid_fallible(|entry| {
+                        let target_path =
+                            self.cache_entry_path(original.uri(), &CacheNamespace::Size(size));
+                        let bytes = normalized_personal_thumbnail_from_cache_png(
+                            &entry.bytes,
+                            &original,
+                            size,
+                        )?;
+                        self.write_personal_entry(
+                            &target_path,
+                            &CacheNamespace::Size(size),
+                            &bytes,
+                        )?;
+                        Ok(MaterializedPersonalEntry {
+                            target_path,
+                            source_path: entry.path,
+                            requested_size: size,
+                            source_size,
+                            written: true,
+                            bytes,
+                        })
+                    });
                 }
             }
         }
@@ -633,7 +545,7 @@ impl PersonalCacheRoot {
             1,
             1,
             &[0, 0, 0, 0],
-            &thumbnail_metadata_pairs(original.identity()),
+            thumbnail_metadata_pairs(original.identity()),
         )?;
         self.write_personal_entry(&path, &namespace, &bytes)?;
         Ok((path, bytes))
@@ -768,27 +680,12 @@ impl SharedRepositoryContext {
         original_facts: SharedOriginalFacts,
         size: ThumbnailSize,
     ) -> Result<SharedThumbnailLookup<ThumbnailPathLookupEntry>> {
-        match self.lookup_thumbnail_entry(size, original_facts)? {
-            SharedThumbnailLookup::FullyVerified(entry) => Ok(
-                SharedThumbnailLookup::FullyVerified(ThumbnailPathLookupEntry {
-                    path: entry.path,
-                    metadata: entry.metadata,
-                }),
-            ),
-            SharedThumbnailLookup::MetadataIncomplete(entry) => Ok(
-                SharedThumbnailLookup::MetadataIncomplete(ThumbnailPathLookupEntry {
-                    path: entry.path,
-                    metadata: entry.metadata,
-                }),
-            ),
-            SharedThumbnailLookup::Missing => Ok(SharedThumbnailLookup::Missing),
-            SharedThumbnailLookup::Invalid(problems) => {
-                Ok(SharedThumbnailLookup::Invalid(problems))
-            }
-            SharedThumbnailLookup::Unverifiable(problems) => {
-                Ok(SharedThumbnailLookup::Unverifiable(problems))
-            }
-        }
+        Ok(self
+            .lookup_thumbnail_entry(size, original_facts)?
+            .map_valid(|entry| ThumbnailPathLookupEntry {
+                path: entry.path,
+                metadata: entry.metadata,
+            }))
     }
 
     /// Returns exact validated PNG bytes from a shared thumbnail repository.
@@ -802,29 +699,13 @@ impl SharedRepositoryContext {
         original_facts: SharedOriginalFacts,
         size: ThumbnailSize,
     ) -> Result<SharedThumbnailLookup<ThumbnailPngBytesLookupEntry>> {
-        match self.lookup_thumbnail_entry(size, original_facts)? {
-            SharedThumbnailLookup::FullyVerified(entry) => Ok(
-                SharedThumbnailLookup::FullyVerified(ThumbnailPngBytesLookupEntry {
-                    path: entry.path,
-                    bytes: entry.bytes,
-                    metadata: entry.metadata,
-                }),
-            ),
-            SharedThumbnailLookup::MetadataIncomplete(entry) => Ok(
-                SharedThumbnailLookup::MetadataIncomplete(ThumbnailPngBytesLookupEntry {
-                    path: entry.path,
-                    bytes: entry.bytes,
-                    metadata: entry.metadata,
-                }),
-            ),
-            SharedThumbnailLookup::Missing => Ok(SharedThumbnailLookup::Missing),
-            SharedThumbnailLookup::Invalid(problems) => {
-                Ok(SharedThumbnailLookup::Invalid(problems))
-            }
-            SharedThumbnailLookup::Unverifiable(problems) => {
-                Ok(SharedThumbnailLookup::Unverifiable(problems))
-            }
-        }
+        Ok(self
+            .lookup_thumbnail_entry(size, original_facts)?
+            .map_valid(|entry| ThumbnailPngBytesLookupEntry {
+                path: entry.path,
+                bytes: entry.bytes,
+                metadata: entry.metadata,
+            }))
     }
 
     /// Returns decoded tightly packed RGBA8 pixels from a shared thumbnail repository.
@@ -841,25 +722,10 @@ impl SharedRepositoryContext {
         original_facts: SharedOriginalFacts,
         size: ThumbnailSize,
     ) -> Result<SharedThumbnailLookup<ThumbnailRgba8LookupEntry>> {
-        match self.lookup_thumbnail_entry(size, original_facts)? {
-            SharedThumbnailLookup::FullyVerified(entry) => {
-                Ok(SharedThumbnailLookup::FullyVerified(
-                    rgba8_lookup_entry_from_parts(entry.path, &entry.bytes, entry.metadata)?,
-                ))
-            }
-            SharedThumbnailLookup::MetadataIncomplete(entry) => {
-                Ok(SharedThumbnailLookup::MetadataIncomplete(
-                    rgba8_lookup_entry_from_parts(entry.path, &entry.bytes, entry.metadata)?,
-                ))
-            }
-            SharedThumbnailLookup::Missing => Ok(SharedThumbnailLookup::Missing),
-            SharedThumbnailLookup::Invalid(problems) => {
-                Ok(SharedThumbnailLookup::Invalid(problems))
-            }
-            SharedThumbnailLookup::Unverifiable(problems) => {
-                Ok(SharedThumbnailLookup::Unverifiable(problems))
-            }
-        }
+        self.lookup_thumbnail_entry(size, original_facts)?
+            .map_valid_fallible(|entry| {
+                rgba8_lookup_entry_from_parts(entry.path, &entry.bytes, entry.metadata)
+            })
     }
 
     /// Returns decoded RGBA8 display pixels, falling back to larger shared-repository namespaces.
@@ -878,34 +744,17 @@ impl SharedRepositoryContext {
     ) -> Result<SharedThumbnailLookup<DisplayThumbnailRgba8LookupEntry>> {
         for source_size in display_candidate_sizes(size) {
             match self.lookup_thumbnail_entry(source_size, original_facts)? {
-                SharedThumbnailLookup::FullyVerified(entry) => {
-                    return Ok(SharedThumbnailLookup::FullyVerified(
-                        display_rgba8_lookup_entry_from_parts(
-                            entry.path,
-                            &entry.bytes,
-                            entry.metadata,
-                            size,
-                            source_size,
-                        )?,
-                    ));
-                }
-                SharedThumbnailLookup::MetadataIncomplete(entry) => {
-                    return Ok(SharedThumbnailLookup::MetadataIncomplete(
-                        display_rgba8_lookup_entry_from_parts(
-                            entry.path,
-                            &entry.bytes,
-                            entry.metadata,
-                            size,
-                            source_size,
-                        )?,
-                    ));
-                }
                 SharedThumbnailLookup::Missing => {}
-                SharedThumbnailLookup::Invalid(problems) => {
-                    return Ok(SharedThumbnailLookup::Invalid(problems));
-                }
-                SharedThumbnailLookup::Unverifiable(problems) => {
-                    return Ok(SharedThumbnailLookup::Unverifiable(problems));
+                lookup => {
+                    return lookup.map_valid_fallible(|entry| {
+                        display_rgba8_lookup_entry_from_parts(
+                            entry.path,
+                            &entry.bytes,
+                            entry.metadata,
+                            size,
+                            source_size,
+                        )
+                    });
                 }
             }
         }
@@ -1006,44 +855,37 @@ impl SharedRepositoryContext {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
             Err(_) => {
-                return Some(SharedCacheEntryInspection {
-                    outcome: SharedCacheEntryOutcome::Invalid(vec![
-                        CacheEntryProblem::UnreadableEntry,
-                    ]),
-                    shared_uri: self.shared_uri().clone(),
-                    timestamps: thumbnail_timestamps(&path, AccessTimePreservation::NotNeeded),
+                let timestamps = thumbnail_timestamps(&path, AccessTimePreservation::NotNeeded);
+                return Some(invalid_shared_inspection(
+                    self,
                     size,
                     path,
-                    metadata: None,
-                });
+                    timestamps,
+                    vec![CacheEntryProblem::UnreadableEntry],
+                ));
             }
         };
 
         if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Some(SharedCacheEntryInspection {
-                outcome: SharedCacheEntryOutcome::Invalid(vec![CacheEntryProblem::UnreadableEntry]),
-                shared_uri: self.shared_uri().clone(),
-                timestamps: thumbnail_timestamps_from_metadata(
-                    &metadata,
-                    AccessTimePreservation::NotNeeded,
-                ),
+            return Some(invalid_shared_inspection(
+                self,
                 size,
                 path,
-                metadata: None,
-            });
+                thumbnail_timestamps_from_metadata(&metadata, AccessTimePreservation::NotNeeded),
+                vec![CacheEntryProblem::UnreadableEntry],
+            ));
         }
 
         let (read_result, preservation) = read_thumbnail_for_inspection(&path);
         let timestamps = thumbnail_timestamps_from_metadata(&metadata, preservation);
         let Ok(bytes) = read_result else {
-            return Some(SharedCacheEntryInspection {
-                outcome: SharedCacheEntryOutcome::Invalid(vec![CacheEntryProblem::UnreadableEntry]),
-                shared_uri: self.shared_uri().clone(),
-                timestamps,
+            return Some(invalid_shared_inspection(
+                self,
                 size,
                 path,
-                metadata: None,
-            });
+                timestamps,
+                vec![CacheEntryProblem::UnreadableEntry],
+            ));
         };
 
         let (outcome, metadata) = match parse_thumbnail_for_validation(&bytes) {
@@ -1063,6 +905,23 @@ impl SharedRepositoryContext {
             path,
             metadata,
         })
+    }
+}
+
+fn invalid_shared_inspection(
+    shared: &SharedRepositoryContext,
+    size: ThumbnailSize,
+    path: PathBuf,
+    timestamps: ThumbnailTimestamps,
+    problems: Vec<CacheEntryProblem>,
+) -> SharedCacheEntryInspection {
+    SharedCacheEntryInspection {
+        outcome: SharedCacheEntryOutcome::Invalid(problems),
+        shared_uri: shared.shared_uri().clone(),
+        timestamps,
+        size,
+        path,
+        metadata: None,
     }
 }
 
@@ -2184,6 +2043,27 @@ pub enum PersonalThumbnailLookup<T> {
     Invalid(Vec<CacheEntryProblem>),
 }
 
+impl<T> PersonalThumbnailLookup<T> {
+    fn map_valid<U>(self, map: impl FnOnce(T) -> U) -> PersonalThumbnailLookup<U> {
+        match self {
+            Self::Valid(entry) => PersonalThumbnailLookup::Valid(map(entry)),
+            Self::Missing => PersonalThumbnailLookup::Missing,
+            Self::Invalid(problems) => PersonalThumbnailLookup::Invalid(problems),
+        }
+    }
+
+    fn map_valid_fallible<U>(
+        self,
+        map: impl FnOnce(T) -> Result<U>,
+    ) -> Result<PersonalThumbnailLookup<U>> {
+        Ok(match self {
+            Self::Valid(entry) => PersonalThumbnailLookup::Valid(map(entry)?),
+            Self::Missing => PersonalThumbnailLookup::Missing,
+            Self::Invalid(problems) => PersonalThumbnailLookup::Invalid(problems),
+        })
+    }
+}
+
 /// Result of a validated shared thumbnail repository lookup.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -2198,6 +2078,35 @@ pub enum SharedThumbnailLookup<T> {
     Invalid(Vec<CacheEntryProblem>),
     /// Caller-supplied shared original facts are insufficient to verify the entry.
     Unverifiable(Vec<CacheEntryProblem>),
+}
+
+impl<T> SharedThumbnailLookup<T> {
+    fn map_valid<U>(self, map: impl FnOnce(T) -> U) -> SharedThumbnailLookup<U> {
+        match self {
+            Self::FullyVerified(entry) => SharedThumbnailLookup::FullyVerified(map(entry)),
+            Self::MetadataIncomplete(entry) => {
+                SharedThumbnailLookup::MetadataIncomplete(map(entry))
+            }
+            Self::Missing => SharedThumbnailLookup::Missing,
+            Self::Invalid(problems) => SharedThumbnailLookup::Invalid(problems),
+            Self::Unverifiable(problems) => SharedThumbnailLookup::Unverifiable(problems),
+        }
+    }
+
+    fn map_valid_fallible<U>(
+        self,
+        map: impl FnOnce(T) -> Result<U>,
+    ) -> Result<SharedThumbnailLookup<U>> {
+        Ok(match self {
+            Self::FullyVerified(entry) => SharedThumbnailLookup::FullyVerified(map(entry)?),
+            Self::MetadataIncomplete(entry) => {
+                SharedThumbnailLookup::MetadataIncomplete(map(entry)?)
+            }
+            Self::Missing => SharedThumbnailLookup::Missing,
+            Self::Invalid(problems) => SharedThumbnailLookup::Invalid(problems),
+            Self::Unverifiable(problems) => SharedThumbnailLookup::Unverifiable(problems),
+        })
+    }
 }
 
 /// Metadata acceptance policy for shared-repository thumbnail lookups.

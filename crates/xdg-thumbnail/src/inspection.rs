@@ -374,6 +374,24 @@ fn inspect_namespace_dir(
     Ok(())
 }
 
+const fn invalid_inspection(
+    path: PathBuf,
+    namespace: CacheNamespace,
+    handle: CacheEntryHandle,
+    timestamps: ThumbnailTimestamps,
+    problems: Vec<CacheEntryProblem>,
+) -> CacheEntryInspection {
+    CacheEntryInspection {
+        outcome: CacheEntryInspectionOutcome::Invalid(problems),
+        original_uri: None,
+        metadata: None,
+        timestamps,
+        namespace,
+        path,
+        handle,
+    }
+}
+
 fn inspect_cache_entry(
     path: PathBuf,
     namespace: CacheNamespace,
@@ -382,70 +400,56 @@ fn inspect_cache_entry(
 ) -> CacheEntryInspection {
     let mut timestamps = thumbnail_timestamps(&path, AccessTimePreservation::NotNeeded);
     let Ok(metadata) = fs::symlink_metadata(&path) else {
-        return CacheEntryInspection {
-            outcome: CacheEntryInspectionOutcome::Invalid(vec![CacheEntryProblem::UnreadableEntry]),
-            original_uri: None,
-            metadata: None,
-            timestamps,
-            namespace,
+        return invalid_inspection(
             path,
+            namespace,
             handle,
-        };
+            timestamps,
+            vec![CacheEntryProblem::UnreadableEntry],
+        );
     };
 
     if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return CacheEntryInspection {
-            outcome: CacheEntryInspectionOutcome::Invalid(vec![CacheEntryProblem::UnreadableEntry]),
-            original_uri: None,
-            metadata: None,
-            timestamps,
-            namespace,
+        return invalid_inspection(
             path,
+            namespace,
             handle,
-        };
+            timestamps,
+            vec![CacheEntryProblem::UnreadableEntry],
+        );
     }
 
     let (read_result, preservation) = read_thumbnail_for_inspection(&path);
     timestamps = thumbnail_timestamps_from_metadata(&metadata, preservation);
     let Ok(bytes) = read_result else {
-        return CacheEntryInspection {
-            outcome: CacheEntryInspectionOutcome::Invalid(vec![CacheEntryProblem::UnreadableEntry]),
-            original_uri: None,
-            metadata: None,
-            timestamps,
-            namespace,
+        return invalid_inspection(
             path,
+            namespace,
             handle,
-        };
+            timestamps,
+            vec![CacheEntryProblem::UnreadableEntry],
+        );
     };
 
     let parsed = match ParsedThumbnailPng::parse(&bytes) {
         Ok(parsed) => parsed,
         Err(ThumbnailError::ResourceLimitExceeded { .. }) => {
-            return CacheEntryInspection {
-                outcome: CacheEntryInspectionOutcome::Invalid(vec![
-                    CacheEntryProblem::ResourceLimitExceeded,
-                ]),
-                original_uri: None,
-                metadata: None,
-                timestamps,
-                namespace,
+            return invalid_inspection(
                 path,
+                namespace,
                 handle,
-            };
+                timestamps,
+                vec![CacheEntryProblem::ResourceLimitExceeded],
+            );
         }
         Err(_) => {
-            return CacheEntryInspection {
-                outcome: CacheEntryInspectionOutcome::Invalid(vec![
-                    CacheEntryProblem::InvalidPngStructure,
-                ]),
-                original_uri: None,
-                metadata: None,
-                timestamps,
-                namespace,
+            return invalid_inspection(
                 path,
+                namespace,
                 handle,
-            };
+                timestamps,
+                vec![CacheEntryProblem::InvalidPngStructure],
+            );
         }
     };
 

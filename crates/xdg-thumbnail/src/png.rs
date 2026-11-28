@@ -927,6 +927,25 @@ pub(crate) struct DecodedThumbnailRgba8 {
     pub(crate) pixels: Vec<u8>,
 }
 
+fn into_decoded_rgba8(image: RgbaImage) -> Result<DecodedThumbnailRgba8> {
+    let stride = rgba8_stride(image.width)?;
+    Ok(DecodedThumbnailRgba8 {
+        width: image.width,
+        height: image.height,
+        stride,
+        pixels: image.pixels,
+    })
+}
+
+fn rgba8_stride(width: u32) -> Result<usize> {
+    usize::try_from(width)
+        .ok()
+        .and_then(|width| width.checked_mul(4))
+        .ok_or_else(|| {
+            ThumbnailError::resource_limit_exceeded("PNG decode resource limit exceeded")
+        })
+}
+
 pub(crate) fn normalized_personal_thumbnail_png(
     rendered_png: &[u8],
     original: &PersonalOriginalIdentity,
@@ -959,18 +978,7 @@ pub(crate) fn downscaled_validated_thumbnail_png_to_rgba8(
     size: ThumbnailSize,
 ) -> Result<DecodedThumbnailRgba8> {
     let image = decode_validated_thumbnail_png_to_rgba_image(thumbnail_png)?;
-    let image = downscale_to_namespace(image, size)?;
-    Ok(DecodedThumbnailRgba8 {
-        width: image.width,
-        height: image.height,
-        stride: usize::try_from(image.width)
-            .ok()
-            .and_then(|width| width.checked_mul(4))
-            .ok_or_else(|| {
-                ThumbnailError::resource_limit_exceeded("PNG decode resource limit exceeded")
-            })?,
-        pixels: image.pixels,
-    })
+    into_decoded_rgba8(downscale_to_namespace(image, size)?)
 }
 
 fn normalized_personal_thumbnail_rgba_png(
@@ -980,7 +988,7 @@ fn normalized_personal_thumbnail_rgba_png(
 ) -> Result<Vec<u8>> {
     let image = downscale_to_namespace(image, size)?;
     let metadata = thumbnail_metadata_pairs(original);
-    let png = encode_rgba_png(image.width, image.height, &image.pixels, &metadata)?;
+    let png = encode_rgba_png(image.width, image.height, &image.pixels, metadata)?;
     match validate_personal_thumbnail_identity(&png, original, size) {
         PersonalValidationOutcome::FullyVerified => Ok(png),
         PersonalValidationOutcome::Invalid(problems) => {
@@ -1151,21 +1159,57 @@ fn validated_lookup_rgba_buffer_len(width: u32, height: u32) -> Result<usize> {
     Ok(len)
 }
 
+/// Expands tightly packed 8-bit RGB samples to RGBA8 with opaque alpha.
+fn rgba8_from_rgb(samples: &[u8]) -> Result<Vec<u8>> {
+    if !samples.chunks_exact(3).remainder().is_empty() {
+        return Err(ThumbnailError::png(
+            "decoded RGB buffer length does not match dimensions".to_owned(),
+        ));
+    }
+    let mut out = Vec::with_capacity(samples.len() / 3 * 4);
+    for pixel in samples.chunks_exact(3) {
+        let Ok([red, green, blue]) = <[u8; 3]>::try_from(pixel) else {
+            return Err(ThumbnailError::png(
+                "decoded RGB buffer length does not match dimensions".to_owned(),
+            ));
+        };
+        out.extend_from_slice(&[red, green, blue, 255]);
+    }
+    Ok(out)
+}
+
+/// Expands tightly packed 8-bit grayscale-alpha samples to RGBA8.
+fn rgba8_from_gray_alpha(samples: &[u8]) -> Result<Vec<u8>> {
+    if !samples.chunks_exact(2).remainder().is_empty() {
+        return Err(ThumbnailError::png(
+            "decoded grayscale-alpha buffer length does not match dimensions".to_owned(),
+        ));
+    }
+    let mut out = Vec::with_capacity(samples.len() / 2 * 4);
+    for pixel in samples.chunks_exact(2) {
+        let Ok([gray, alpha]) = <[u8; 2]>::try_from(pixel) else {
+            return Err(ThumbnailError::png(
+                "decoded grayscale-alpha buffer length does not match dimensions".to_owned(),
+            ));
+        };
+        out.extend_from_slice(&[gray, gray, gray, alpha]);
+    }
+    Ok(out)
+}
+
+/// Expands 8-bit grayscale samples to RGBA8 with opaque alpha.
+fn rgba8_from_gray(samples: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * 4);
+    for &gray in samples {
+        out.extend_from_slice(&[gray, gray, gray, 255]);
+    }
+    out
+}
+
 pub(crate) fn decode_validated_thumbnail_png_to_rgba8(
     bytes: &[u8],
 ) -> Result<DecodedThumbnailRgba8> {
-    let image = decode_validated_thumbnail_png_to_rgba_image(bytes)?;
-    Ok(DecodedThumbnailRgba8 {
-        width: image.width,
-        height: image.height,
-        stride: usize::try_from(image.width)
-            .ok()
-            .and_then(|width| width.checked_mul(4))
-            .ok_or_else(|| {
-                ThumbnailError::resource_limit_exceeded("PNG decode resource limit exceeded")
-            })?,
-        pixels: image.pixels,
-    })
+    into_decoded_rgba8(decode_validated_thumbnail_png_to_rgba_image(bytes)?)
 }
 
 fn decode_validated_thumbnail_png_to_rgba_image(bytes: &[u8]) -> Result<RgbaImage> {
@@ -1210,17 +1254,7 @@ fn decode_validated_thumbnail_png_to_rgba_image(bytes: &[u8]) -> Result<RgbaImag
                     "decoded grayscale-alpha buffer length does not match dimensions".to_owned(),
                 ));
             }
-            let mut out = Vec::with_capacity(expected_len);
-            for pixel in frame.chunks_exact(2) {
-                let Ok([gray, alpha]) = <[u8; 2]>::try_from(pixel) else {
-                    return Err(ThumbnailError::png(
-                        "decoded grayscale-alpha buffer length does not match dimensions"
-                            .to_owned(),
-                    ));
-                };
-                out.extend_from_slice(&[gray, gray, gray, alpha]);
-            }
-            out
+            rgba8_from_gray_alpha(frame)?
         }
         png::ColorType::Grayscale | png::ColorType::Rgb | png::ColorType::Indexed => {
             return Err(ThumbnailError::png(
@@ -1272,39 +1306,17 @@ fn decode_rendered_png_to_rgba8(bytes: &[u8]) -> Result<RgbaImage> {
     }
 
     let pixels = match output.color_type {
-        png::ColorType::Rgba => frame.to_vec(),
-        png::ColorType::Rgb => {
-            let mut out = Vec::with_capacity(rgba_buffer_len(output.width, output.height)?);
-            for pixel in frame.chunks_exact(3) {
-                let Ok([red, green, blue]) = <[u8; 3]>::try_from(pixel) else {
-                    return Err(ThumbnailError::png(
-                        "decoded RGB buffer length does not match dimensions".to_owned(),
-                    ));
-                };
-                out.extend_from_slice(&[red, green, blue, 255]);
+        png::ColorType::Rgba => {
+            if frame.len() != rgba_buffer_len(output.width, output.height)? {
+                return Err(ThumbnailError::png(
+                    "decoded RGBA buffer length does not match dimensions".to_owned(),
+                ));
             }
-            out
+            frame.to_vec()
         }
-        png::ColorType::GrayscaleAlpha => {
-            let mut out = Vec::with_capacity(rgba_buffer_len(output.width, output.height)?);
-            for pixel in frame.chunks_exact(2) {
-                let Ok([gray, alpha]) = <[u8; 2]>::try_from(pixel) else {
-                    return Err(ThumbnailError::png(
-                        "decoded grayscale-alpha buffer length does not match dimensions"
-                            .to_owned(),
-                    ));
-                };
-                out.extend_from_slice(&[gray, gray, gray, alpha]);
-            }
-            out
-        }
-        png::ColorType::Grayscale | png::ColorType::Indexed => {
-            let mut out = Vec::with_capacity(rgba_buffer_len(output.width, output.height)?);
-            for &gray in frame {
-                out.extend_from_slice(&[gray, gray, gray, 255]);
-            }
-            out
-        }
+        png::ColorType::Rgb => rgba8_from_rgb(frame)?,
+        png::ColorType::GrayscaleAlpha => rgba8_from_gray_alpha(frame)?,
+        png::ColorType::Grayscale | png::ColorType::Indexed => rgba8_from_gray(frame),
     };
 
     Ok(RgbaImage {
@@ -1327,16 +1339,7 @@ fn raw_thumbnail_to_rgba8(image: RawThumbnailImage<'_>) -> Result<RgbaImage> {
             ThumbnailError::png("raw thumbnail buffer is shorter than reported".to_owned())
         })?;
         match image.format {
-            RawThumbnailPixelFormat::Rgb8 => {
-                for pixel in row.chunks_exact(3) {
-                    let Ok([red, green, blue]) = <[u8; 3]>::try_from(pixel) else {
-                        return Err(ThumbnailError::png(
-                            "raw RGB row length does not match the stride".to_owned(),
-                        ));
-                    };
-                    pixels.extend_from_slice(&[red, green, blue, 255]);
-                }
-            }
+            RawThumbnailPixelFormat::Rgb8 => pixels.extend_from_slice(&rgba8_from_rgb(row)?),
             RawThumbnailPixelFormat::Rgba8 => pixels.extend_from_slice(row),
         }
     }
@@ -1412,7 +1415,7 @@ pub(crate) fn encode_rgba_png(
     width: u32,
     height: u32,
     pixels: &[u8],
-    metadata: &[(String, String)],
+    metadata: Vec<(String, String)>,
 ) -> Result<Vec<u8>> {
     let expected_len = rgba_buffer_len(width, height)?;
     if pixels.len() != expected_len {
@@ -1428,7 +1431,7 @@ pub(crate) fn encode_rgba_png(
         encoder.set_depth(png::BitDepth::Eight);
         for (key, value) in metadata {
             encoder
-                .add_text_chunk(key.clone(), value.clone())
+                .add_text_chunk(key, value)
                 .map_err(|err| ThumbnailError::png(err.to_string()))?;
         }
         let mut writer = encoder
