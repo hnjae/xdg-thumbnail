@@ -141,6 +141,44 @@ fn thumbnailer_timeout_is_reported_without_installing_output() {
 }
 
 #[test]
+fn non_regular_thumbnailer_output_is_reported_without_blocking() {
+    let fixture = Fixture::new();
+    let input = fixture.write_png_input("photo.png");
+    let script = fixture.write_script(
+        "fifo-thumbnailer",
+        "#!/bin/sh\nrm -f \"$2\"\nmkfifo \"$2\"\n",
+    );
+    fixture.write_thumbnailer(
+        "fifo.thumbnailer",
+        &format!("{} %i %o %s", script.display()),
+        "image/png;",
+    );
+
+    let output = fixture
+        .command([
+            "--sandbox",
+            "off",
+            "--size",
+            "normal",
+            "--format",
+            "jsonl",
+            input.to_str().unwrap(),
+        ])
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let records = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+
+    assert_eq!(records[0]["decision"], "failed");
+    assert_eq!(records[0]["reason"], "thumbnailer-output-unreadable");
+}
+
+#[test]
 fn animated_output_is_reported_as_unsupported_png() {
     let fixture = Fixture::new();
     let input = fixture.write_png_input("photo.png");

@@ -253,6 +253,11 @@ struct SummaryRecord {
     exit_code: u8,
 }
 
+/// Writes a diagnostic to stderr without panicking when stderr is closed.
+fn write_diagnostic(message: &str) {
+    drop(writeln!(std::io::stderr().lock(), "{message}"));
+}
+
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -273,7 +278,7 @@ fn main() -> ExitCode {
         Ok(Some(code)) => return code,
         Ok(None) => {}
         Err(message) => {
-            eprintln!("{message}");
+            write_diagnostic(&message);
             return ExitCode::from(3);
         }
     }
@@ -281,7 +286,7 @@ fn main() -> ExitCode {
     match run(&cli) {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
-            eprintln!("{message}");
+            write_diagnostic(&message);
             ExitCode::from(3)
         }
     }
@@ -838,11 +843,19 @@ fn discover_thumbnailers() -> Result<Discovery, String> {
                 ));
             }
         };
-        let mut paths = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "thumbnailer"))
-            .collect::<Vec<_>>();
+        let mut paths = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                format!(
+                    "thumbnailer directory {} could not be read: {error}",
+                    dir.display()
+                )
+            })?;
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "thumbnailer") {
+                paths.push(path);
+            }
+        }
         paths.sort();
         for path in paths {
             let Some(filename) = path
@@ -1038,9 +1051,23 @@ impl ExecutionError {
 const MAX_THUMBNAILER_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 
 fn read_thumbnailer_output(path: &Path) -> std::io::Result<Vec<u8>> {
-    let file = File::open(path)?;
+    // Open without following links or blocking on a FIFO, then re-check the opened file, so an
+    // output path that the thumbnailer replaced cannot hang the waiting process.
+    let flags = rustix::fs::OFlags::RDONLY
+        | rustix::fs::OFlags::CLOEXEC
+        | rustix::fs::OFlags::NOFOLLOW
+        | rustix::fs::OFlags::NONBLOCK;
+    let fd =
+        rustix::fs::open(path, flags, rustix::fs::Mode::empty()).map_err(std::io::Error::from)?;
+    let stat = rustix::fs::fstat(&fd).map_err(std::io::Error::from)?;
+    if !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file() {
+        return Err(std::io::Error::other(
+            "thumbnailer output is not a regular file",
+        ));
+    }
     let mut bytes = Vec::new();
-    file.take(MAX_THUMBNAILER_OUTPUT_BYTES.saturating_add(1) as u64)
+    File::from(fd)
+        .take(MAX_THUMBNAILER_OUTPUT_BYTES.saturating_add(1) as u64)
         .read_to_end(&mut bytes)?;
     Ok(bytes)
 }

@@ -902,6 +902,7 @@ dependencies = [
  "mime",
  "png",
  "predicates",
+ "rustix",
  "serde",
  "serde_json",
  "shell-words",

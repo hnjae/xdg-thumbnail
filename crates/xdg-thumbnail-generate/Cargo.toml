@@ -20,6 +20,7 @@ clap_complete.workspace = true
 clap_mangen.workspace = true
 freedesktop_entry_parser.workspace = true
 mime.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shell-words.workspace = true

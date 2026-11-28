@@ -278,6 +278,11 @@ struct SummaryRecord {
     timestamp_preservation_unavailable: u64,
 }
 
+/// Writes a diagnostic to stderr without panicking when stderr is closed.
+fn write_diagnostic(message: &str) {
+    drop(writeln!(std::io::stderr().lock(), "{message}"));
+}
+
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -298,28 +303,28 @@ fn main() -> ExitCode {
         Ok(Some(code)) => return code,
         Ok(None) => {}
         Err(message) => {
-            eprintln!("{message}");
+            write_diagnostic(&message);
             return ExitCode::from(3);
         }
     }
 
     if let Err(message) = validate_removable_prefixes(&cli) {
-        eprintln!("{message}");
+        write_diagnostic(&message);
         return ExitCode::from(2);
     }
     if cli.allow_failure_deletion && matches!(cli.scope, ScopeArg::Thumbnails) {
-        eprintln!("--allow-failure-deletion requires --scope failures or --scope all");
+        write_diagnostic("--allow-failure-deletion requires --scope failures or --scope all");
         return ExitCode::from(2);
     }
     if !cli.size.is_empty() && matches!(cli.scope, ScopeArg::Failures) {
-        eprintln!("--size cannot be used with --scope failures");
+        write_diagnostic("--size cannot be used with --scope failures");
         return ExitCode::from(2);
     }
 
     match run(&cli) {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
-            eprintln!("{message}");
+            write_diagnostic(&message);
             ExitCode::from(3)
         }
     }
@@ -639,12 +644,28 @@ enum CacheEntryBytes {
 }
 
 fn read_cache_entry(path: &Path) -> CacheEntryBytes {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) => return CacheEntryBytes::Unreadable(error),
+    // Open without following links or blocking on a FIFO, then re-check the opened file, so a
+    // replacement between inspection and this read cannot hang or redirect the reader.
+    let flags = rustix::fs::OFlags::RDONLY
+        | rustix::fs::OFlags::CLOEXEC
+        | rustix::fs::OFlags::NOFOLLOW
+        | rustix::fs::OFlags::NONBLOCK;
+    let fd = match rustix::fs::open(path, flags, rustix::fs::Mode::empty()) {
+        Ok(fd) => fd,
+        Err(error) => return CacheEntryBytes::Unreadable(std::io::Error::from(error)),
     };
+    let stat = match rustix::fs::fstat(&fd) {
+        Ok(stat) => stat,
+        Err(error) => return CacheEntryBytes::Unreadable(std::io::Error::from(error)),
+    };
+    if !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_file() {
+        return CacheEntryBytes::Unreadable(std::io::Error::other("entry is not a regular file"));
+    }
+    if u64::try_from(stat.st_size).map_or(true, |size| size > MAX_CACHE_ENTRY_BYTES as u64) {
+        return CacheEntryBytes::TooLarge;
+    }
     let mut bytes = Vec::new();
-    if let Err(error) = file
+    if let Err(error) = File::from(fd)
         .take(MAX_CACHE_ENTRY_BYTES.saturating_add(1) as u64)
         .read_to_end(&mut bytes)
     {
