@@ -9,9 +9,8 @@ path = [
   "**/*.yaml",
   "**/*.lock",
   ".editorconfig",
+  ".envrc",
   ".gitignore",
-  "devenv.lock",
-  "devenv.yaml",
   "justfile",
 ]
 precedence = "closest"

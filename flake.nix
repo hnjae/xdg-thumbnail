@@ -5,8 +5,8 @@
   description = "Freedesktop thumbnail cache tools and library";
 
   inputs = {
-    crane.url = "github:ipetkov/crane";
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    crane.url = "https://flakehub.com/f/ipetkov/crane/*"; # follow latest release
+    nixpkgs.url = "https://flakehub.com/f/DeterminateSystems/nixpkgs-weekly/0.1";
   };
 
   outputs =
@@ -117,6 +117,34 @@
         in
         {
           checks.default = package;
+
+          devShells.default = craneLib.devShell {
+            packages = with pkgs; [
+              cargo-audit
+              cargo-nextest
+              cargo-watch
+              cocogitto
+              deadnix
+              git
+              just
+              nixf-diagnose
+              nixfmt
+              prek
+              reuse
+              rumdl
+              shellcheck
+              shellharden
+              shfmt
+              statix
+              taplo
+              treefmt
+              typos
+            ];
+
+            RUST_BACKTRACE = "1";
+            shellHook = "prek install --quiet";
+          };
+
           packages = {
             default = package;
             xdg-thumbnail = package;
@@ -126,6 +154,8 @@
     in
     {
       checks = forAllSystems (system: perSystem.${system}.checks);
+      devShells = forAllSystems (system: perSystem.${system}.devShells);
+      formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.treefmt);
       packages = forAllSystems (system: perSystem.${system}.packages);
     };
 }

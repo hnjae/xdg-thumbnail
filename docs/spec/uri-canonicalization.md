@@ -44,22 +44,22 @@ APIs may expose lossless syntactic helpers such as scheme access, authority acce
 
 The URI bytes and MD5 values in these examples are part of the compatibility contract for hashing and metadata comparison:
 
-| Input kind                                                                              | Input                                                            | Canonical thumbnail URI or result                        | MD5 filename stem                  |
+| Input kind | Input | Canonical thumbnail URI or result | MD5 filename stem |
 | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------- | ---------------------------------- |
-| local path                                                                              | `/home/alice/photo.png`                                          | `file:///home/alice/photo.png`                           | `82346fd12242a0f50d9cf25786189951` |
-| local path with space                                                                   | `/home/alice/My Photo.png`                                       | `file:///home/alice/My%20Photo.png`                      | `a760eeee894f58795a5fb0ce8e4235f5` |
-| local path with literal percent                                                         | `/home/alice/100%.png`                                           | `file:///home/alice/100%25.png`                          | `c2084e2ae9571339fc37db20ca459ba0` |
-| local path with shell-like text                                                         | `/home/alice/~literal.png`                                       | `file:///home/alice/~literal.png`                        | `32434a84374b6e67bb9b949250390257` |
-| local path with non-UTF-8 bytes                                                         | path bytes `/tmp/\xFF.png`                                       | `file:///tmp/%FF.png`                                    | `432dc9e7c3ec5a69b2caad256c9ba799` |
-| local path with fragment and query delimiter bytes                                      | `/home/alice/has#hash?query.png`                                 | `file:///home/alice/has%23hash%3Fquery.png`              | `4da0ebac210a741f1f016c22eb4c94ec` |
-| local path with safe path punctuation                                                   | `/home/alice/a+b=c@d.png`                                        | `file:///home/alice/a+b=c@d.png`                         | `5a57723b293ff32a8946faaf9de5f46a` |
-| local path with lowercase percent-looking text                                          | `/home/alice/%ff.png`                                            | `file:///home/alice/%25ff.png`                           | `f0f601f81374d3eb5daae240f77148a3` |
-| local file URI with localhost authority input                                           | `file://localhost/home/alice/photo.png`                          | `file:///home/alice/photo.png`                           | `82346fd12242a0f50d9cf25786189951` |
-| non-local caller-provided URI                                                           | `smb://server/share/My%20Photo.png`                              | preserved exactly as `smb://server/share/My%20Photo.png` | `9225e92d750e899fbcc3b764c3085162` |
-| shared direct child                                                                     | `picture.png`                                                    | `./picture.png`                                          | `7fd0e41c1612f860427a76c4100745a3` |
-| shared direct child with space                                                          | `My Photo.png`                                                   | `./My%20Photo.png`                                       | `2d307968e33baf350051fbae83b1ef47` |
-| shared direct child with literal percent                                                | `100%.png`                                                       | `./100%25.png`                                           | `47d342b8e9d11c426b2a8fc828a38c81` |
-| shared direct child with backslash on Unix-like targets                                 | `name\part.png`                                                  | `./name%5Cpart.png`                                      | `d192df08f05de51d721ae04466e0d015` |
-| shared direct child with literal percent-looking text                                   | `dir%2Fpicture.png`                                              | `./dir%252Fpicture.png`                                  | `32127d4f320bca2eed708ef2a426b3cf` |
-| shared filename containing literal slash or textual shared URI containing encoded slash | raw filename `dir/picture.png` or URI text `./dir%2Fpicture.png` | rejected                                                 | rejected                           |
-| shared parent or current segment                                                        | `.` or `..`                                                      | rejected                                                 | rejected                           |
+| local path | `/home/alice/photo.png` | `file:///home/alice/photo.png` | `82346fd12242a0f50d9cf25786189951` |
+| local path with space | `/home/alice/My Photo.png` | `file:///home/alice/My%20Photo.png` | `a760eeee894f58795a5fb0ce8e4235f5` |
+| local path with literal percent | `/home/alice/100%.png` | `file:///home/alice/100%25.png` | `c2084e2ae9571339fc37db20ca459ba0` |
+| local path with shell-like text | `/home/alice/~literal.png` | `file:///home/alice/~literal.png` | `32434a84374b6e67bb9b949250390257` |
+| local path with non-UTF-8 bytes | path bytes `/tmp/\xFF.png` | `file:///tmp/%FF.png` | `432dc9e7c3ec5a69b2caad256c9ba799` |
+| local path with fragment and query delimiter bytes | `/home/alice/has#hash?query.png` | `file:///home/alice/has%23hash%3Fquery.png` | `4da0ebac210a741f1f016c22eb4c94ec` |
+| local path with safe path punctuation | `/home/alice/a+b=c@d.png` | `file:///home/alice/a+b=c@d.png` | `5a57723b293ff32a8946faaf9de5f46a` |
+| local path with lowercase percent-looking text | `/home/alice/%ff.png` | `file:///home/alice/%25ff.png` | `f0f601f81374d3eb5daae240f77148a3` |
+| local file URI with localhost authority input | `file://localhost/home/alice/photo.png` | `file:///home/alice/photo.png` | `82346fd12242a0f50d9cf25786189951` |
+| non-local caller-provided URI | `smb://server/share/My%20Photo.png` | preserved exactly as `smb://server/share/My%20Photo.png` | `9225e92d750e899fbcc3b764c3085162` |
+| shared direct child | `picture.png` | `./picture.png` | `7fd0e41c1612f860427a76c4100745a3` |
+| shared direct child with space | `My Photo.png` | `./My%20Photo.png` | `2d307968e33baf350051fbae83b1ef47` |
+| shared direct child with literal percent | `100%.png` | `./100%25.png` | `47d342b8e9d11c426b2a8fc828a38c81` |
+| shared direct child with backslash on Unix-like targets | `name\part.png` | `./name%5Cpart.png` | `d192df08f05de51d721ae04466e0d015` |
+| shared direct child with literal percent-looking text | `dir%2Fpicture.png` | `./dir%252Fpicture.png` | `32127d4f320bca2eed708ef2a426b3cf` |
+| shared filename containing literal slash or textual shared URI containing encoded slash | raw filename `dir/picture.png` or URI text `./dir%2Fpicture.png` | rejected | rejected |
+| shared parent or current segment | `.` or `..` | rejected | rejected |

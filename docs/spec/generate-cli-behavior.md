@@ -101,18 +101,18 @@ Each reported human entry should include the input path, canonical cache identit
 
 For reporting and exit-code purposes, the initial decisions are:
 
-| Condition                                                                                                                                                                                                 | Decision          | Exit contribution |
+| Condition | Decision | Exit contribution |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ----------------- |
-| Existing thumbnail is valid and `--force` is not passed                                                                                                                                                   | `keep`            | none              |
-| Dry-run planning reaches the point where a thumbnailer command would be run in a write run                                                                                                                | `generate`        | none              |
-| Thumbnailer succeeds and cache installation succeeds                                                                                                                                                      | `generated`       | none              |
-| Input cannot be opened, original metadata cannot be read, MIME type cannot be determined, or no matching thumbnailer exists                                                                               | `skip`            | `4`               |
-| Invalid thumbnailer entry is discovered but is unrelated to the requested input-size pairs                                                                                                                | discovery warning | none              |
-| One or more invalid thumbnailer entries match a requested input-size pair, but at least one valid matching thumbnailer remains and the selected valid thumbnailer is not blocked by sandbox policy        | discovery warning | none              |
-| One or more invalid thumbnailer entries match a requested input-size pair, and no valid matching thumbnailer remains after invalid entries are ignored                                                    | `skip`            | `4`               |
-| Sandbox eligibility fails for the selected thumbnailer, thumbnailer execution fails, timeout occurs, output validation fails, metadata writing fails, permission setup fails, or cache installation fails | `failed`          | `1`               |
-| Command-line parsing fails                                                                                                                                                                                | usage error       | `2`               |
-| Cache root resolution, thumbnailer discovery, or sandbox backend setup fails before reliable per-input reporting can be produced                                                                          | abort             | `3`               |
+| Existing thumbnail is valid and `--force` is not passed | `keep` | none |
+| Dry-run planning reaches the point where a thumbnailer command would be run in a write run | `generate` | none |
+| Thumbnailer succeeds and cache installation succeeds | `generated` | none |
+| Input cannot be opened, original metadata cannot be read, MIME type cannot be determined, or no matching thumbnailer exists | `skip` | `4` |
+| Invalid thumbnailer entry is discovered but is unrelated to the requested input-size pairs | discovery warning | none |
+| One or more invalid thumbnailer entries match a requested input-size pair, but at least one valid matching thumbnailer remains and the selected valid thumbnailer is not blocked by sandbox policy | discovery warning | none |
+| One or more invalid thumbnailer entries match a requested input-size pair, and no valid matching thumbnailer remains after invalid entries are ignored | `skip` | `4` |
+| Sandbox eligibility fails for the selected thumbnailer, thumbnailer execution fails, timeout occurs, output validation fails, metadata writing fails, permission setup fails, or cache installation fails | `failed` | `1` |
+| Command-line parsing fails | usage error | `2` |
+| Cache root resolution, thumbnailer discovery, or sandbox backend setup fails before reliable per-input reporting can be produced | abort | `3` |
 
 When multiple categories occur in one run, the process exit code is selected by category priority rather than by numeric maximum: command-line usage error `2`, pre-report abort `3`, selected input-size failure `1`, skip-only or nonfatal matching error `4`, then success `0`. Summary records expose the selected `exit_code` using this priority.
 

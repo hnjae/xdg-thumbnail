@@ -7,3 +7,6 @@ locale = "en"
 PN = "PN"
 PNGs = "PNGs"
 thumbnailers = "thumbnailers"
+
+[files]
+ignore-dot = false
