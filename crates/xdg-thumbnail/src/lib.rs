@@ -113,7 +113,7 @@ pub use cache::{
 };
 #[cfg(unix)]
 pub use error::{
-    CacheDirectoryProblem, CachePathProblem, CacheRootProblem, Result, ThumbnailError,
+    CacheDirectoryProblem, CachePathProblem, CacheRootProblem, IoOperation, Result, ThumbnailError,
 };
 #[cfg(unix)]
 pub use identity::{
@@ -130,10 +130,11 @@ pub use namespace::{CacheNamespace, FailureNamespace, ThumbnailSize};
 #[cfg(unix)]
 pub use png::{
     CacheEntryProblem, OwnedRawThumbnailImage, OwnedRawThumbnailImageParts, ParsedThumbnailPng,
-    ParsedThumbnailPngParts, PersonalValidationOutcome, RawThumbnailImage, RawThumbnailPixelFormat,
-    SharedValidationOutcome, ThumbnailMetadata, ThumbnailMetadataKey, ThumbnailMetadataProblem,
-    ThumbnailMetadataProblemKind, ThumbnailPngBitDepth, ThumbnailPngColorType,
-    validate_personal_failure_entry, validate_personal_thumbnail, validate_shared_thumbnail,
+    ParsedThumbnailPngParts, PersonalValidationOutcome, RawImageDimensions, RawThumbnailImage,
+    RawThumbnailPixelFormat, SharedValidationOutcome, ThumbnailMetadata, ThumbnailMetadataKey,
+    ThumbnailMetadataProblem, ThumbnailMetadataProblemKind, ThumbnailPngBitDepth,
+    ThumbnailPngColorType, validate_personal_failure_entry, validate_personal_thumbnail,
+    validate_shared_thumbnail,
 };
 #[cfg(unix)]
 pub use uri::{PersonalOriginalUri, SharedRelativeOriginalUri};

@@ -13,10 +13,11 @@ use crate::inspection::{
     CacheEntryInspection, NonstandardEntryPolicy, read_thumbnail_for_inspection,
     thumbnail_timestamps, thumbnail_timestamps_from_metadata,
 };
+use crate::png::MAX_RENDERED_DECODE_BYTES;
 use crate::{
     AccessTimePreservation, CacheDirectoryProblem, CacheEntryHandle, CacheEntryProblem,
-    CacheNamespace, CachePathProblem, CacheRootProblem, FailureNamespace, OwnedRawThumbnailImage,
-    ParsedThumbnailPng, PersonalValidationOutcome, RawThumbnailImage,
+    CacheNamespace, CachePathProblem, CacheRootProblem, FailureNamespace, IoOperation,
+    OwnedRawThumbnailImage, ParsedThumbnailPng, PersonalValidationOutcome, RawThumbnailImage,
     ReadablePersonalOriginalIdentity, Result, SharedRelativeOriginalUri, SharedRepositoryContext,
     SharedValidationOutcome, ThumbnailError, ThumbnailMetadata, ThumbnailSize, ThumbnailTimestamps,
     UnixMtimeSeconds, decode_validated_thumbnail_png_to_rgba8,
@@ -644,12 +645,17 @@ impl PersonalCacheRoot {
         size: ThumbnailSize,
     ) -> Result<PersonalThumbnailLookup<ValidatedPersonalEntry>> {
         let path = self.cache_entry_path(original.identity().uri(), &CacheNamespace::Size(size));
-        let bytes = match read_cache_entry_no_follow(&path, "read thumbnail cache entry")? {
+        let bytes = match read_cache_entry_no_follow(&path, IoOperation::ReadCacheEntry)? {
             CacheEntryRead::Bytes(bytes) => bytes,
             CacheEntryRead::Missing => return Ok(PersonalThumbnailLookup::Missing),
             CacheEntryRead::Unreadable => {
                 return Ok(PersonalThumbnailLookup::Invalid(vec![
                     CacheEntryProblem::UnreadableEntry,
+                ]));
+            }
+            CacheEntryRead::TooLarge => {
+                return Ok(PersonalThumbnailLookup::Invalid(vec![
+                    CacheEntryProblem::ResourceLimitExceeded,
                 ]));
             }
         };
@@ -687,14 +693,14 @@ impl PersonalCacheRoot {
             .tempfile_in(parent)
             .map_err(|source| {
                 ThumbnailError::io(
-                    "create thumbnail temporary file",
+                    IoOperation::CreateTemporaryFile,
                     Some(parent.to_owned()),
                     source,
                 )
             })?;
         temp.as_file_mut().write_all(bytes).map_err(|source| {
             ThumbnailError::io(
-                "write thumbnail temporary file",
+                IoOperation::WriteTemporaryFile,
                 Some(temp.path().to_owned()),
                 source,
             )
@@ -703,21 +709,21 @@ impl PersonalCacheRoot {
             .set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(|source| {
                 ThumbnailError::io(
-                    "set thumbnail temporary file permissions",
+                    IoOperation::SetTemporaryFilePermissions,
                     Some(temp.path().to_owned()),
                     source,
                 )
             })?;
         temp.as_file_mut().sync_all().map_err(|source| {
             ThumbnailError::io(
-                "sync thumbnail temporary file",
+                IoOperation::SyncTemporaryFile,
                 Some(temp.path().to_owned()),
                 source,
             )
         })?;
         temp.persist(path).map_err(|error| {
             ThumbnailError::io(
-                "publish thumbnail cache entry",
+                IoOperation::PublishCacheEntry,
                 Some(path.to_owned()),
                 error.error,
             )
@@ -932,12 +938,17 @@ impl SharedRepositoryContext {
         original_facts: SharedOriginalFacts,
     ) -> Result<SharedThumbnailLookup<ValidatedSharedEntry>> {
         let path = self.cache_entry_path(size);
-        let bytes = match read_cache_entry_no_follow(&path, "read shared thumbnail cache entry")? {
+        let bytes = match read_cache_entry_no_follow(&path, IoOperation::ReadSharedCacheEntry)? {
             CacheEntryRead::Bytes(bytes) => bytes,
             CacheEntryRead::Missing => return Ok(SharedThumbnailLookup::Missing),
             CacheEntryRead::Unreadable => {
                 return Ok(SharedThumbnailLookup::Invalid(vec![
                     CacheEntryProblem::UnreadableEntry,
+                ]));
+            }
+            CacheEntryRead::TooLarge => {
+                return Ok(SharedThumbnailLookup::Invalid(vec![
+                    CacheEntryProblem::ResourceLimitExceeded,
                 ]));
             }
         };
@@ -1934,20 +1945,28 @@ fn only_unverifiable_original(problems: &[CacheEntryProblem]) -> bool {
             .all(|problem| *problem == CacheEntryProblem::UnverifiableOriginal)
 }
 
+/// Upper bound on a cache entry buffered from disk.
+///
+/// The decoder refuses thumbnails whose decoded buffer exceeds [`MAX_RENDERED_DECODE_BYTES`], and a
+/// valid thumbnail is far smaller than either bound, so an entry above this size is refused before
+/// it is buffered.
+const MAX_CACHE_ENTRY_BYTES: usize = MAX_RENDERED_DECODE_BYTES;
+
 enum CacheEntryRead {
     Missing,
     Unreadable,
+    TooLarge,
     Bytes(Vec<u8>),
 }
 
-fn read_cache_entry_no_follow(path: &Path, context: &'static str) -> Result<CacheEntryRead> {
+fn read_cache_entry_no_follow(path: &Path, operation: IoOperation) -> Result<CacheEntryRead> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(CacheEntryRead::Missing);
         }
         Err(source) => {
-            return Err(ThumbnailError::io(context, Some(path.to_owned()), source));
+            return Err(ThumbnailError::io(operation, Some(path.to_owned()), source));
         }
     };
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -1972,7 +1991,7 @@ fn read_cache_entry_no_follow(path: &Path, context: &'static str) -> Result<Cach
         }
         Err(source) => {
             return Err(ThumbnailError::io(
-                context,
+                operation,
                 Some(path.to_owned()),
                 std::io::Error::from(source),
             ));
@@ -1980,7 +1999,11 @@ fn read_cache_entry_no_follow(path: &Path, context: &'static str) -> Result<Cach
     };
 
     let stat = rustix::fs::fstat(&fd).map_err(|source| {
-        ThumbnailError::io(context, Some(path.to_owned()), std::io::Error::from(source))
+        ThumbnailError::io(
+            operation,
+            Some(path.to_owned()),
+            std::io::Error::from(source),
+        )
     })?;
     let file_type = rustix::fs::FileType::from_raw_mode(stat.st_mode);
     if !file_type.is_file() {
@@ -1989,11 +2012,15 @@ fn read_cache_entry_no_follow(path: &Path, context: &'static str) -> Result<Cach
 
     let mut file = File::from(fd);
     let mut bytes = Vec::new();
-    if let Err(source) = file.read_to_end(&mut bytes) {
+    let mut limited = (&mut file).take(MAX_CACHE_ENTRY_BYTES.saturating_add(1) as u64);
+    if let Err(source) = limited.read_to_end(&mut bytes) {
         if source.kind() == std::io::ErrorKind::PermissionDenied {
             return Ok(CacheEntryRead::Unreadable);
         }
-        return Err(ThumbnailError::io(context, Some(path.to_owned()), source));
+        return Err(ThumbnailError::io(operation, Some(path.to_owned()), source));
+    }
+    if bytes.len() > MAX_CACHE_ENTRY_BYTES {
+        return Ok(CacheEntryRead::TooLarge);
     }
     Ok(CacheEntryRead::Bytes(bytes))
 }
@@ -2844,7 +2871,7 @@ fn ensure_private_directory(path: &Path) -> Result<()> {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|source| {
                     ThumbnailError::io(
-                        "create parent thumbnail cache directories",
+                        IoOperation::CreateParentCacheDirectories,
                         Some(parent.to_owned()),
                         source,
                     )
@@ -2857,7 +2884,7 @@ fn ensure_private_directory(path: &Path) -> Result<()> {
                 }
                 Err(source) => {
                     return Err(ThumbnailError::io(
-                        "create thumbnail cache directory",
+                        IoOperation::CreateCacheDirectory,
                         Some(path.to_owned()),
                         source,
                     ));
@@ -2865,7 +2892,7 @@ fn ensure_private_directory(path: &Path) -> Result<()> {
             }
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|source| {
                 ThumbnailError::io(
-                    "set thumbnail cache directory permissions",
+                    IoOperation::SetCacheDirectoryPermissions,
                     Some(path.to_owned()),
                     source,
                 )
@@ -2873,7 +2900,7 @@ fn ensure_private_directory(path: &Path) -> Result<()> {
             Ok(())
         }
         Err(source) => Err(ThumbnailError::io(
-            "inspect thumbnail cache directory",
+            IoOperation::InspectCacheDirectory,
             Some(path.to_owned()),
             source,
         )),

@@ -15,7 +15,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use tempfile::TempDir;
 use xdg_thumbnail::{
-    CacheNamespace, CacheRootProblem, FailureNamespace, PersonalCacheRoot,
+    CacheNamespace, CacheRootProblem, FailureNamespace, IoOperation, PersonalCacheRoot,
     PersonalOriginalIdentity, PersonalOriginalUri, ReadablePersonalOriginalIdentity,
     SharedRepositoryContext, ThumbnailError, ThumbnailSize, UnixMtimeSeconds,
 };
@@ -77,7 +77,7 @@ fn local_original_open_errors_carry_the_failing_path() {
     assert!(matches!(
         error,
         ThumbnailError::Io {
-            context: "open original for reading",
+            operation: IoOperation::OpenOriginal,
             path: Some(ref path),
             ..
         } if path == &missing
@@ -86,6 +86,24 @@ fn local_original_open_errors_carry_the_failing_path() {
         error.to_string().contains(&missing.display().to_string()),
         "error message should name the failing path: {error}"
     );
+}
+
+#[test]
+fn local_original_must_be_a_regular_file() {
+    let temp = TempDir::new().unwrap();
+    let directory = temp.path().join("album.png");
+    std::fs::create_dir(&directory).unwrap();
+
+    let error = ReadablePersonalOriginalIdentity::from_local_path(&directory).unwrap_err();
+
+    assert!(matches!(
+        error,
+        ThumbnailError::Io {
+            operation: IoOperation::InspectOriginalFileType,
+            path: Some(ref path),
+            ..
+        } if path == &directory
+    ));
 }
 
 #[test]

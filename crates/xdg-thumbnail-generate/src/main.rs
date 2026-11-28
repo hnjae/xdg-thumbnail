@@ -13,7 +13,7 @@ use base64::Engine;
 use clap::{CommandFactory, Parser, ValueEnum};
 use serde::Serialize;
 use xdg_thumbnail::{
-    CacheNamespace, PersonalCacheRoot, PersonalOriginalUri, PersonalThumbnailLookup,
+    CacheNamespace, IoOperation, PersonalCacheRoot, PersonalOriginalUri, PersonalThumbnailLookup,
     ReadablePersonalOriginalIdentity, ThumbnailError, ThumbnailSize,
 };
 
@@ -680,12 +680,12 @@ fn detect_mime_type(mime_db: &xdg_mime::SharedMimeInfo, path: &Path) -> Option<S
     }
 }
 
-fn original_error_reason(error: &ThumbnailError) -> &'static str {
+const fn original_error_reason(error: &ThumbnailError) -> &'static str {
     match error {
         ThumbnailError::InvalidUriIdentity { .. } => "uri-construction-failed",
         ThumbnailError::InvalidMetadata { .. }
         | ThumbnailError::Io {
-            context: "read original metadata" | "read original modification time",
+            operation: IoOperation::ReadOriginalMetadata,
             ..
         } => "original-metadata-unavailable",
         _ => "input-unreadable",
@@ -705,12 +705,12 @@ fn installation_error_reason(error: &ThumbnailError) -> &'static str {
         ThumbnailError::InvalidMetadata { .. } => "metadata-write-failed",
         ThumbnailError::InsecureCacheDirectory { .. }
         | ThumbnailError::Io {
-            context:
-                "create parent thumbnail cache directories"
-                | "create thumbnail cache directory"
-                | "set thumbnail cache directory permissions"
-                | "create thumbnail temporary file"
-                | "set thumbnail temporary file permissions",
+            operation:
+                IoOperation::CreateParentCacheDirectories
+                | IoOperation::CreateCacheDirectory
+                | IoOperation::SetCacheDirectoryPermissions
+                | IoOperation::CreateTemporaryFile
+                | IoOperation::SetTemporaryFilePermissions,
             ..
         } => "permission-setup-failed",
         _ => "cache-install-failed",

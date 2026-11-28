@@ -5,10 +5,80 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-fn io_location(context: &str, path: Option<&Path>) -> String {
+/// Filesystem operation that failed.
+///
+/// This is the typed counterpart of the diagnostic text in [`ThumbnailError::Io`]. Callers match
+/// these variants to classify a failure; the message wording is not part of the contract.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum IoOperation {
+    /// Opening a local original for reading.
+    OpenOriginal,
+    /// Reading original metadata.
+    ReadOriginalMetadata,
+    /// Checking that the original is a regular file.
+    InspectOriginalFileType,
+    /// Creating parent cache directories.
+    CreateParentCacheDirectories,
+    /// Creating a cache directory.
+    CreateCacheDirectory,
+    /// Setting cache directory permissions.
+    SetCacheDirectoryPermissions,
+    /// Inspecting a cache directory.
+    InspectCacheDirectory,
+    /// Scanning a cache directory or one of its entries.
+    ScanCacheDirectory,
+    /// Reading a thumbnail cache entry.
+    ReadCacheEntry,
+    /// Reading a shared thumbnail cache entry.
+    ReadSharedCacheEntry,
+    /// Creating a temporary thumbnail file.
+    CreateTemporaryFile,
+    /// Writing a temporary thumbnail file.
+    WriteTemporaryFile,
+    /// Setting temporary thumbnail file permissions.
+    SetTemporaryFilePermissions,
+    /// Syncing a temporary thumbnail file.
+    SyncTemporaryFile,
+    /// Publishing a thumbnail cache entry.
+    PublishCacheEntry,
+    /// Removing a cache entry.
+    RemoveCacheEntry,
+}
+
+impl IoOperation {
+    const fn description(self) -> &'static str {
+        match self {
+            Self::OpenOriginal => "open original for reading",
+            Self::ReadOriginalMetadata => "read original metadata",
+            Self::InspectOriginalFileType => "inspect original file type",
+            Self::CreateParentCacheDirectories => "create parent thumbnail cache directories",
+            Self::CreateCacheDirectory => "create thumbnail cache directory",
+            Self::SetCacheDirectoryPermissions => "set thumbnail cache directory permissions",
+            Self::InspectCacheDirectory => "inspect thumbnail cache directory",
+            Self::ScanCacheDirectory => "scan thumbnail cache directory",
+            Self::ReadCacheEntry => "read thumbnail cache entry",
+            Self::ReadSharedCacheEntry => "read shared thumbnail cache entry",
+            Self::CreateTemporaryFile => "create thumbnail temporary file",
+            Self::WriteTemporaryFile => "write thumbnail temporary file",
+            Self::SetTemporaryFilePermissions => "set thumbnail temporary file permissions",
+            Self::SyncTemporaryFile => "sync thumbnail temporary file",
+            Self::PublishCacheEntry => "publish thumbnail cache entry",
+            Self::RemoveCacheEntry => "remove cache entry",
+        }
+    }
+}
+
+impl std::fmt::Display for IoOperation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.description())
+    }
+}
+
+fn io_location(operation: IoOperation, path: Option<&Path>) -> String {
     path.map_or_else(
-        || context.to_owned(),
-        |path| format!("{context} {}", path.display()),
+        || operation.description().to_owned(),
+        |path| format!("{operation} {}", path.display()),
     )
 }
 
@@ -99,11 +169,11 @@ pub enum ThumbnailError {
         problem: CacheDirectoryProblem,
     },
     /// Filesystem I/O failed.
-    #[error("{}: {source}", io_location(context, path.as_deref()))]
+    #[error("{}: {source}", io_location(*operation, path.as_deref()))]
     #[non_exhaustive]
     Io {
         /// Operation that failed.
-        context: &'static str,
+        operation: IoOperation,
         /// Path involved in the operation, when available.
         path: Option<PathBuf>,
         /// Underlying I/O error.
@@ -183,12 +253,12 @@ impl ThumbnailError {
     }
 
     pub(crate) fn io(
-        context: &'static str,
+        operation: IoOperation,
         path: impl Into<Option<PathBuf>>,
         source: std::io::Error,
     ) -> Self {
         Self::Io {
-            context,
+            operation,
             path: path.into(),
             source,
         }

@@ -28,11 +28,12 @@ use xdg_thumbnail::{
     PersonalThumbnailInstallRequestParts, PersonalThumbnailLookup, PersonalThumbnailLookupRequest,
     PersonalThumbnailLookupRequestParts, PersonalThumbnailMaterializationRequest,
     PersonalThumbnailMaterializationRequestParts, PersonalThumbnailRawInstallRequest,
-    PersonalThumbnailRawInstallRequestParts, RawThumbnailImage, RawThumbnailPixelFormat,
-    ReadablePersonalOriginalIdentity, SharedCacheEntryInspection, SharedCacheEntryInspectionParts,
-    SharedCacheEntryOutcome, SharedOriginalFacts, SharedOriginalMetadata, SharedRepositoryContext,
-    SharedThumbnailInspectionRequest, SharedThumbnailInspectionRequestParts, SharedThumbnailLookup,
-    SharedThumbnailLookupRequest, SharedThumbnailLookupRequestParts, SharedThumbnailMetadataPolicy,
+    PersonalThumbnailRawInstallRequestParts, RawImageDimensions, RawThumbnailImage,
+    RawThumbnailPixelFormat, ReadablePersonalOriginalIdentity, SharedCacheEntryInspection,
+    SharedCacheEntryInspectionParts, SharedCacheEntryOutcome, SharedOriginalFacts,
+    SharedOriginalMetadata, SharedRepositoryContext, SharedThumbnailInspectionRequest,
+    SharedThumbnailInspectionRequestParts, SharedThumbnailLookup, SharedThumbnailLookupRequest,
+    SharedThumbnailLookupRequestParts, SharedThumbnailMetadataPolicy,
     SharedToPersonalThumbnailMaterializationRequest,
     SharedToPersonalThumbnailMaterializationRequestParts, ThumbnailMetadataKey,
     ThumbnailMetadataProblem, ThumbnailMetadataProblemKind, ThumbnailPathLookupEntry,
@@ -40,6 +41,10 @@ use xdg_thumbnail::{
     ThumbnailPngColorType, ThumbnailRgba8LookupEntry, ThumbnailRgba8LookupEntryParts,
     ThumbnailSize, UnixMtimeSeconds,
 };
+
+fn dimensions(width: u32, height: u32) -> RawImageDimensions {
+    RawImageDimensions::new(width, height).unwrap()
+}
 
 #[test]
 fn owned_request_and_result_types_are_send_sync_static() {
@@ -251,8 +256,7 @@ fn personal_raw_install_request_matches_borrowed_install_and_normalizes() {
     let stride = width * 3;
     let pixels = vec![64; stride as usize * height as usize];
     let owned_image = OwnedRawThumbnailImage::new(
-        width,
-        height,
+        dimensions(width, height),
         stride as usize,
         RawThumbnailPixelFormat::Rgb8,
         pixels.clone(),
@@ -264,16 +268,15 @@ fn personal_raw_install_request_matches_borrowed_install_and_normalizes() {
     assert_eq!(owned_image.format(), RawThumbnailPixelFormat::Rgb8);
     assert_eq!(owned_image.pixels(), pixels.as_slice());
     let owned_image_for_parts = OwnedRawThumbnailImage::new(
-        width,
-        height,
+        dimensions(width, height),
         stride as usize,
         RawThumbnailPixelFormat::Rgb8,
         pixels.clone(),
     )
     .unwrap();
     let image_parts = owned_image_for_parts.into_parts();
-    assert_eq!(image_parts.width, width);
-    assert_eq!(image_parts.height, height);
+    assert_eq!(image_parts.dimensions.width(), width);
+    assert_eq!(image_parts.dimensions.height(), height);
     assert_eq!(image_parts.stride, stride as usize);
     assert_eq!(image_parts.format, RawThumbnailPixelFormat::Rgb8);
     assert_eq!(image_parts.pixels, pixels);
@@ -286,8 +289,7 @@ fn personal_raw_install_request_matches_borrowed_install_and_normalizes() {
 
     let request_install = run_blocking_style(move || request.install_png_bytes()).unwrap();
     let borrowed_image = RawThumbnailImage::new(
-        width,
-        height,
+        dimensions(width, height),
         stride as usize,
         RawThumbnailPixelFormat::Rgb8,
         &pixels,
@@ -308,8 +310,7 @@ fn personal_raw_install_request_matches_borrowed_install_and_normalizes() {
         original.clone(),
         ThumbnailSize::Normal,
         OwnedRawThumbnailImage::new(
-            width,
-            height,
+            dimensions(width, height),
             stride as usize,
             RawThumbnailPixelFormat::Rgb8,
             pixels.clone(),
@@ -329,9 +330,13 @@ fn personal_raw_install_request_matches_borrowed_install_and_normalizes() {
         Some(UnixMtimeSeconds::new(42))
     );
 
-    let parts_image =
-        OwnedRawThumbnailImage::new(1, 1, 4, RawThumbnailPixelFormat::Rgba8, vec![1, 2, 3, 4])
-            .unwrap();
+    let parts_image = OwnedRawThumbnailImage::new(
+        dimensions(1, 1),
+        4,
+        RawThumbnailPixelFormat::Rgba8,
+        vec![1, 2, 3, 4],
+    )
+    .unwrap();
     let parts_request = PersonalThumbnailRawInstallRequest::new(
         root.clone(),
         original.clone(),

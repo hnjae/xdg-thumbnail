@@ -40,6 +40,24 @@ fn generates_manpage_before_delete_option_validation() {
 }
 
 #[test]
+fn treats_directory_originals_as_missing() {
+    let fixture = Fixture::new();
+    let (thumbnail, _directory) = fixture.install_for_directory_original();
+
+    Command::cargo_bin("xdg-thumbnail-prune")
+        .unwrap()
+        .env("XDG_CACHE_HOME", fixture.cache_home.path())
+        .env("HOME", fixture.home.path())
+        .arg("--delete")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("deleted"))
+        .stdout(predicates::str::contains("original-missing"));
+
+    assert!(!thumbnail.exists());
+}
+
+#[test]
 fn reports_missing_local_originals_without_deleting_by_default() {
     let fixture = Fixture::new();
     let thumbnail = fixture.install_for_missing_original();
@@ -407,6 +425,32 @@ impl Fixture {
             original.identity().uri(),
             &CacheNamespace::Size(ThumbnailSize::Normal),
         )
+    }
+
+    fn install_for_directory_original(&self) -> (std::path::PathBuf, std::path::PathBuf) {
+        let directory = self.home.path().join("album.png");
+        std::fs::create_dir(&directory).unwrap();
+        let root = PersonalCacheRoot::new(self.cache_home.path().join("thumbnails")).unwrap();
+        let original = ReadablePersonalOriginalIdentity::assume_readable(
+            PersonalOriginalIdentity::new(
+                PersonalOriginalUri::from_absolute_path(&directory).unwrap(),
+                UnixMtimeSeconds::new(42),
+            )
+            .with_original_byte_size(12)
+            .with_mime_type("image/png")
+            .unwrap(),
+        );
+        root.install_thumbnail_returning_png_bytes(
+            &original,
+            ThumbnailSize::Normal,
+            &rendered_png(),
+        )
+        .unwrap();
+        let thumbnail = root.cache_entry_path(
+            original.identity().uri(),
+            &CacheNamespace::Size(ThumbnailSize::Normal),
+        );
+        (thumbnail, directory)
     }
 
     fn install_nonconforming_for_missing_original(&self) -> std::path::PathBuf {

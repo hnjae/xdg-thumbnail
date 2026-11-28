@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use xdg_thumbnail::{
     AccessTimePreservation, CacheEntryInspection, CacheEntryInspectionOutcome, CacheEntryProblem,
-    CacheNamespace, NonstandardEntryPolicy, OriginalUriIdentity, PersonalCacheRoot,
+    CacheNamespace, IoOperation, NonstandardEntryPolicy, OriginalUriIdentity, PersonalCacheRoot,
     PersonalOriginalUri, PersonalValidationOutcome, ReadablePersonalOriginalIdentity,
     ThumbnailError, ThumbnailMetadataProblemKind, ThumbnailSize, validate_personal_failure_entry,
     validate_personal_thumbnail,
@@ -503,7 +503,7 @@ fn evaluate_local_file(
     };
     let original = match ReadablePersonalOriginalIdentity::from_local_path(&path) {
         Ok(original) => original,
-        Err(read_error) if is_not_found_error(&read_error) => {
+        Err(read_error) if is_missing_original_error(&read_error) => {
             return Verdict::delete("original-missing");
         }
         Err(read_error) => {
@@ -614,11 +614,15 @@ const fn record_nonfatal_error(summary: &mut Summary) {
     summary.errors += 1;
 }
 
-fn is_not_found_error(error: &ThumbnailError) -> bool {
-    matches!(
-        error,
-        ThumbnailError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound
-    )
+fn is_missing_original_error(error: &ThumbnailError) -> bool {
+    match error {
+        ThumbnailError::Io {
+            operation: IoOperation::InspectOriginalFileType,
+            ..
+        } => true,
+        ThumbnailError::Io { source, .. } => source.kind() == std::io::ErrorKind::NotFound,
+        _ => false,
+    }
 }
 
 fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisArg, verbose: bool) {

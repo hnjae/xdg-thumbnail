@@ -12,7 +12,7 @@ use crate::{
 };
 
 const MAX_RENDERED_PIXELS: u64 = 16_777_216;
-const MAX_RENDERED_DECODE_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_RENDERED_DECODE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Explicit raw pixel format accepted by raw thumbnail install APIs.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -33,14 +33,57 @@ impl RawThumbnailPixelFormat {
     }
 }
 
+/// Validated pixel dimensions for a raw thumbnail image.
+///
+/// Construction rejects zero dimensions and pixel counts over the crate's rendered-image resource
+/// limit, so every value of this type can be handed to a raw install API.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct RawImageDimensions {
+    width: u32,
+    height: u32,
+}
+
+impl RawImageDimensions {
+    /// Creates dimensions from a non-zero width and height within the pixel limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when either dimension is zero or the pixel count exceeds the crate's
+    /// rendered-image resource limit.
+    pub fn new(width: u32, height: u32) -> Result<Self> {
+        if width == 0 || height == 0 {
+            return Err(ThumbnailError::unsupported_rendered_thumbnail(
+                "raw thumbnail dimensions must be non-zero",
+            ));
+        }
+        if u64::from(width) * u64::from(height) > MAX_RENDERED_PIXELS {
+            return Err(ThumbnailError::unsupported_rendered_thumbnail(
+                "raw thumbnail resource limit exceeded",
+            ));
+        }
+        Ok(Self { width, height })
+    }
+
+    /// Returns the width in pixels.
+    #[must_use]
+    pub const fn width(self) -> u32 {
+        self.width
+    }
+
+    /// Returns the height in pixels.
+    #[must_use]
+    pub const fn height(self) -> u32 {
+        self.height
+    }
+}
+
 /// Borrowed raw rendered thumbnail pixels.
 ///
 /// This type validates the caller-supplied dimensions, stride, format, and buffer length. Raw
 /// thumbnail install APIs do not infer pixel format from byte length.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RawThumbnailImage<'a> {
-    width: u32,
-    height: u32,
+    dimensions: RawImageDimensions,
     stride: usize,
     format: RawThumbnailPixelFormat,
     pixels: &'a [u8],
@@ -51,35 +94,39 @@ impl<'a> RawThumbnailImage<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error when dimensions are zero or exceed resource limits, stride is too small,
-    /// the supplied buffer is too short, or required size arithmetic overflows.
+    /// Returns an error when the stride is smaller than one encoded row, the buffer is shorter
+    /// than the dimensions and stride require, or required size arithmetic overflows.
     pub fn new(
-        width: u32,
-        height: u32,
+        dimensions: RawImageDimensions,
         stride: usize,
         format: RawThumbnailPixelFormat,
         pixels: &'a [u8],
     ) -> Result<Self> {
-        validate_raw_thumbnail_image(width, height, stride, format, pixels)?;
+        validate_raw_thumbnail_image(dimensions, stride, format, pixels)?;
         Ok(Self {
-            width,
-            height,
+            dimensions,
             stride,
             format,
             pixels,
         })
     }
 
+    /// Returns the validated pixel dimensions.
+    #[must_use]
+    pub const fn dimensions(&self) -> RawImageDimensions {
+        self.dimensions
+    }
+
     /// Returns the image width in pixels.
     #[must_use]
     pub const fn width(&self) -> u32 {
-        self.width
+        self.dimensions.width()
     }
 
     /// Returns the image height in pixels.
     #[must_use]
     pub const fn height(&self) -> u32 {
-        self.height
+        self.dimensions.height()
     }
 
     /// Returns the row stride in bytes.
@@ -104,8 +151,7 @@ impl<'a> RawThumbnailImage<'a> {
 /// Owned raw rendered thumbnail pixels.
 #[derive(Debug, Eq, PartialEq)]
 pub struct OwnedRawThumbnailImage {
-    width: u32,
-    height: u32,
+    dimensions: RawImageDimensions,
     stride: usize,
     format: RawThumbnailPixelFormat,
     pixels: Vec<u8>,
@@ -116,19 +162,17 @@ impl OwnedRawThumbnailImage {
     ///
     /// # Errors
     ///
-    /// Returns an error when dimensions are zero or exceed resource limits, stride is too small,
-    /// the supplied buffer is too short, or required size arithmetic overflows.
+    /// Returns an error when the stride is smaller than one encoded row, the buffer is shorter
+    /// than the dimensions and stride require, or required size arithmetic overflows.
     pub fn new(
-        width: u32,
-        height: u32,
+        dimensions: RawImageDimensions,
         stride: usize,
         format: RawThumbnailPixelFormat,
         pixels: Vec<u8>,
     ) -> Result<Self> {
-        validate_raw_thumbnail_image(width, height, stride, format, &pixels)?;
+        validate_raw_thumbnail_image(dimensions, stride, format, &pixels)?;
         Ok(Self {
-            width,
-            height,
+            dimensions,
             stride,
             format,
             pixels,
@@ -139,24 +183,29 @@ impl OwnedRawThumbnailImage {
     #[must_use]
     pub fn as_borrowed(&self) -> RawThumbnailImage<'_> {
         RawThumbnailImage {
-            width: self.width,
-            height: self.height,
+            dimensions: self.dimensions,
             stride: self.stride,
             format: self.format,
             pixels: &self.pixels,
         }
     }
 
+    /// Returns the validated pixel dimensions.
+    #[must_use]
+    pub const fn dimensions(&self) -> RawImageDimensions {
+        self.dimensions
+    }
+
     /// Returns the image width in pixels.
     #[must_use]
     pub const fn width(&self) -> u32 {
-        self.width
+        self.dimensions.width()
     }
 
     /// Returns the image height in pixels.
     #[must_use]
     pub const fn height(&self) -> u32 {
-        self.height
+        self.dimensions.height()
     }
 
     /// Returns the row stride in bytes.
@@ -181,8 +230,7 @@ impl OwnedRawThumbnailImage {
     #[must_use]
     pub fn into_parts(self) -> OwnedRawThumbnailImageParts {
         OwnedRawThumbnailImageParts {
-            width: self.width,
-            height: self.height,
+            dimensions: self.dimensions,
             stride: self.stride,
             format: self.format,
             pixels: self.pixels,
@@ -194,10 +242,8 @@ impl OwnedRawThumbnailImage {
 #[derive(Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct OwnedRawThumbnailImageParts {
-    /// Image width in pixels.
-    pub width: u32,
-    /// Image height in pixels.
-    pub height: u32,
+    /// Validated pixel dimensions.
+    pub dimensions: RawImageDimensions,
     /// Row stride in bytes.
     pub stride: usize,
     /// Explicit pixel format.
@@ -979,29 +1025,19 @@ fn ensure_rendered_resource_limits(
 }
 
 fn validate_raw_thumbnail_image(
-    width: u32,
-    height: u32,
+    dimensions: RawImageDimensions,
     stride: usize,
     format: RawThumbnailPixelFormat,
     pixels: &[u8],
 ) -> Result<()> {
-    if width == 0 || height == 0 {
-        return Err(ThumbnailError::unsupported_rendered_thumbnail(
-            "raw thumbnail dimensions must be non-zero",
-        ));
-    }
-
-    let row_bytes = raw_row_bytes(width, format)?;
-    let decoded_len = rgba_buffer_len(width, height)?;
-    ensure_raw_resource_limits(width, height, decoded_len)?;
-
+    let row_bytes = raw_row_bytes(dimensions.width(), format)?;
     if stride < row_bytes {
         return Err(ThumbnailError::unsupported_rendered_thumbnail(
             "raw thumbnail stride is too small",
         ));
     }
 
-    let required_len = raw_required_buffer_len(height, stride, row_bytes)?;
+    let required_len = raw_required_buffer_len(dimensions.height(), stride, row_bytes)?;
     if pixels.len() < required_len {
         return Err(ThumbnailError::unsupported_rendered_thumbnail(
             "raw thumbnail buffer is too short",
@@ -1009,19 +1045,6 @@ fn validate_raw_thumbnail_image(
     }
 
     Ok(())
-}
-
-fn ensure_raw_resource_limits(width: u32, height: u32, output_buffer_size: usize) -> Result<()> {
-    ensure_rendered_resource_limits(width, height, output_buffer_size).map_err(
-        |error| match error {
-            ThumbnailError::UnsupportedRenderedThumbnail { .. } => {
-                ThumbnailError::unsupported_rendered_thumbnail(
-                    "raw thumbnail resource limit exceeded",
-                )
-            }
-            error => error,
-        },
-    )
 }
 
 fn raw_row_bytes(width: u32, format: RawThumbnailPixelFormat) -> Result<usize> {
@@ -1244,9 +1267,10 @@ fn decode_rendered_png_to_rgba8(bytes: &[u8]) -> Result<RgbaImage> {
 }
 
 fn raw_thumbnail_to_rgba8(image: RawThumbnailImage<'_>) -> Result<RgbaImage> {
-    let row_bytes = raw_row_bytes(image.width, image.format)?;
-    let mut pixels = Vec::with_capacity(rgba_buffer_len(image.width, image.height)?);
-    for row_index in 0..image.height as usize {
+    let dimensions = image.dimensions;
+    let row_bytes = raw_row_bytes(dimensions.width(), image.format)?;
+    let mut pixels = Vec::with_capacity(rgba_buffer_len(dimensions.width(), dimensions.height())?);
+    for row_index in 0..dimensions.height() as usize {
         let start = row_index * image.stride;
         let end = start.checked_add(row_bytes).ok_or_else(|| {
             ThumbnailError::png("raw thumbnail row offset overflows usize".to_owned())
@@ -1269,8 +1293,8 @@ fn raw_thumbnail_to_rgba8(image: RawThumbnailImage<'_>) -> Result<RgbaImage> {
         }
     }
     Ok(RgbaImage {
-        width: image.width,
-        height: image.height,
+        width: dimensions.width(),
+        height: dimensions.height(),
         pixels,
     })
 }

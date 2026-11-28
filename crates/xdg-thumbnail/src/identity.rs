@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::os::unix::ffi::OsStrExt;
 
 use crate::{
-    CacheRootProblem, PersonalOriginalUri, Result, SharedRelativeOriginalUri, ThumbnailError,
-    ThumbnailSize, validate_mime_type,
+    CacheRootProblem, IoOperation, PersonalOriginalUri, Result, SharedRelativeOriginalUri,
+    ThumbnailError, ThumbnailSize, validate_mime_type,
 };
 
 /// Whole Unix epoch seconds used by `Thumb::MTime`.
@@ -203,7 +203,8 @@ impl ReadablePersonalOriginalIdentity {
     /// # Errors
     ///
     /// Returns an error when the path is not absolute, the original cannot be opened for reading,
-    /// metadata or modification time cannot be read, or the path cannot form a canonical local URI.
+    /// the original is not a regular file, metadata or modification time cannot be read, or the
+    /// path cannot form a canonical local URI.
     pub fn from_local_path(path: impl AsRef<Path>) -> Result<Self> {
         Self::from_local_path_inner(path.as_ref(), None)
     }
@@ -233,15 +234,26 @@ impl ReadablePersonalOriginalIdentity {
             return Err(ThumbnailError::invalid_uri("local path must be absolute"));
         }
         let file = File::open(path).map_err(|source| {
-            ThumbnailError::io("open original for reading", Some(path.to_owned()), source)
+            ThumbnailError::io(IoOperation::OpenOriginal, Some(path.to_owned()), source)
         })?;
         let metadata = file.metadata().map_err(|source| {
-            ThumbnailError::io("read original metadata", Some(path.to_owned()), source)
+            ThumbnailError::io(
+                IoOperation::ReadOriginalMetadata,
+                Some(path.to_owned()),
+                source,
+            )
         })?;
+        if !metadata.is_file() {
+            return Err(ThumbnailError::io(
+                IoOperation::InspectOriginalFileType,
+                Some(path.to_owned()),
+                std::io::Error::other("original is not a regular file"),
+            ));
+        }
         let uri = PersonalOriginalUri::from_absolute_path_bytes(path.as_os_str().as_bytes())?;
         let mtime = UnixMtimeSeconds::from_system_time(metadata.modified().map_err(|source| {
             ThumbnailError::io(
-                "read original modification time",
+                IoOperation::ReadOriginalMetadata,
                 Some(path.to_owned()),
                 source,
             )

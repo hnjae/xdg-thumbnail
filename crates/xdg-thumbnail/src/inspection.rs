@@ -10,10 +10,10 @@ use std::time::SystemTime;
 use std::os::unix::fs::MetadataExt;
 
 use crate::{
-    CacheEntryProblem, CacheNamespace, FailureNamespace, ParsedThumbnailPng, PersonalCacheRoot,
-    PersonalOriginalUri, Result, SharedRelativeOriginalUri, ThumbnailError, ThumbnailMetadata,
-    ThumbnailMetadataKey, ThumbnailMetadataProblemKind, ThumbnailSize, metadata_problem,
-    push_problem, validate_mime_type,
+    CacheEntryProblem, CacheNamespace, FailureNamespace, IoOperation, ParsedThumbnailPng,
+    PersonalCacheRoot, PersonalOriginalUri, Result, SharedRelativeOriginalUri, ThumbnailError,
+    ThumbnailMetadata, ThumbnailMetadataKey, ThumbnailMetadataProblemKind, ThumbnailSize,
+    metadata_problem, push_problem, validate_mime_type,
 };
 
 /// Original URI identity parsed from a cache entry.
@@ -256,7 +256,7 @@ impl PersonalCacheRoot {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(inspections),
             Err(source) => {
                 return Err(ThumbnailError::io(
-                    "read failure thumbnail directory",
+                    IoOperation::ScanCacheDirectory,
                     Some(fail_root),
                     source,
                 ));
@@ -266,17 +266,13 @@ impl PersonalCacheRoot {
         for entry in entries {
             let entry = entry.map_err(|source| {
                 ThumbnailError::io(
-                    "read failure namespace directory entry",
+                    IoOperation::ScanCacheDirectory,
                     Some(fail_root.clone()),
                     source,
                 )
             })?;
             let file_type = entry.file_type().map_err(|source| {
-                ThumbnailError::io(
-                    "read failure namespace file type",
-                    Some(entry.path()),
-                    source,
-                )
+                ThumbnailError::io(IoOperation::ScanCacheDirectory, Some(entry.path()), source)
             })?;
             if file_type.is_symlink() || !file_type.is_dir() {
                 continue;
@@ -311,7 +307,7 @@ fn inspect_namespace_dir(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(source) => {
             return Err(ThumbnailError::io(
-                "inspect thumbnail namespace directory",
+                IoOperation::ScanCacheDirectory,
                 Some(dir.to_owned()),
                 source,
             ));
@@ -325,7 +321,7 @@ fn inspect_namespace_dir(
         Ok(entries) => entries,
         Err(source) => {
             return Err(ThumbnailError::io(
-                "read thumbnail namespace directory",
+                IoOperation::ScanCacheDirectory,
                 Some(dir.to_owned()),
                 source,
             ));
@@ -335,7 +331,7 @@ fn inspect_namespace_dir(
     for entry in entries {
         let entry = entry.map_err(|source| {
             ThumbnailError::io(
-                "read thumbnail directory entry",
+                IoOperation::ScanCacheDirectory,
                 Some(dir.to_owned()),
                 source,
             )
@@ -696,7 +692,7 @@ fn remove_cache_entry_handle(handle: &CacheEntryHandle) -> Result<()> {
     )
     .map_err(|source| {
         ThumbnailError::io(
-            "open cache directory before removal",
+            IoOperation::RemoveCacheEntry,
             Some(handle.cache_dir.clone()),
             std::io::Error::from(source),
         )
@@ -705,7 +701,7 @@ fn remove_cache_entry_handle(handle: &CacheEntryHandle) -> Result<()> {
     let stat = rustix::fs::statat(&dir, filename, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).map_err(
         |source| {
             ThumbnailError::io(
-                "inspect cache entry before removal",
+                IoOperation::RemoveCacheEntry,
                 Some(handle.path.clone()),
                 std::io::Error::from(source),
             )
@@ -723,7 +719,7 @@ fn remove_cache_entry_handle(handle: &CacheEntryHandle) -> Result<()> {
 
     rustix::fs::unlinkat(&dir, filename, rustix::fs::AtFlags::empty()).map_err(|source| {
         ThumbnailError::io(
-            "remove cache entry",
+            IoOperation::RemoveCacheEntry,
             Some(handle.path.clone()),
             std::io::Error::from(source),
         )

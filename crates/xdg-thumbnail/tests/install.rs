@@ -13,10 +13,14 @@ use std::os::unix::fs::symlink;
 use tempfile::TempDir;
 use xdg_thumbnail::{
     CacheDirectoryProblem, CacheNamespace, ParsedThumbnailPng, PersonalCacheRoot,
-    PersonalOriginalIdentity, PersonalOriginalUri, RawThumbnailImage, RawThumbnailPixelFormat,
-    ReadablePersonalOriginalIdentity, ThumbnailError, ThumbnailPngBitDepth, ThumbnailPngColorType,
-    ThumbnailSize, UnixMtimeSeconds,
+    PersonalOriginalIdentity, PersonalOriginalUri, RawImageDimensions, RawThumbnailImage,
+    RawThumbnailPixelFormat, ReadablePersonalOriginalIdentity, ThumbnailError,
+    ThumbnailPngBitDepth, ThumbnailPngColorType, ThumbnailSize, UnixMtimeSeconds,
 };
+
+fn dimensions(width: u32, height: u32) -> RawImageDimensions {
+    RawImageDimensions::new(width, height).unwrap()
+}
 
 #[test]
 fn installs_normalized_downscaled_personal_thumbnail_atomically() {
@@ -178,7 +182,8 @@ fn installs_rgb8_raw_thumbnail_with_opaque_alpha() {
     let root = PersonalCacheRoot::new(temp.path().join("thumbnails")).unwrap();
     let original = readable_original();
     let pixels = [10, 20, 30, 40, 50, 60];
-    let image = RawThumbnailImage::new(2, 1, 6, RawThumbnailPixelFormat::Rgb8, &pixels).unwrap();
+    let image = RawThumbnailImage::new(dimensions(2, 1), 6, RawThumbnailPixelFormat::Rgb8, &pixels)
+        .unwrap();
 
     let installed = root
         .install_raw_thumbnail_returning_png_bytes(&original, ThumbnailSize::Normal, image)
@@ -211,7 +216,9 @@ fn installs_rgba8_raw_thumbnail_preserving_alpha() {
     let root = PersonalCacheRoot::new(temp.path().join("thumbnails")).unwrap();
     let original = readable_original();
     let pixels = [10, 20, 30, 11, 40, 50, 60, 77];
-    let image = RawThumbnailImage::new(2, 1, 8, RawThumbnailPixelFormat::Rgba8, &pixels).unwrap();
+    let image =
+        RawThumbnailImage::new(dimensions(2, 1), 8, RawThumbnailPixelFormat::Rgba8, &pixels)
+            .unwrap();
 
     let installed = root
         .install_raw_thumbnail_returning_png_bytes(&original, ThumbnailSize::Normal, image)
@@ -228,7 +235,8 @@ fn raw_thumbnail_stride_padding_is_skipped() {
     let root = PersonalCacheRoot::new(temp.path().join("thumbnails")).unwrap();
     let original = readable_original();
     let pixels = [1, 2, 3, 4, 5, 6, 99, 99, 7, 8, 9, 10, 11, 12, 88, 88];
-    let image = RawThumbnailImage::new(2, 2, 8, RawThumbnailPixelFormat::Rgb8, &pixels).unwrap();
+    let image = RawThumbnailImage::new(dimensions(2, 2), 8, RawThumbnailPixelFormat::Rgb8, &pixels)
+        .unwrap();
 
     let installed = root
         .install_raw_thumbnail_returning_png_bytes(&original, ThumbnailSize::Normal, image)
@@ -252,8 +260,7 @@ fn raw_thumbnail_oversized_input_is_downscaled() {
     let stride = width * 3;
     let pixels = vec![128; stride as usize * height as usize];
     let image = RawThumbnailImage::new(
-        width,
-        height,
+        dimensions(width, height),
         stride as usize,
         RawThumbnailPixelFormat::Rgb8,
         &pixels,
@@ -271,11 +278,29 @@ fn raw_thumbnail_oversized_input_is_downscaled() {
 }
 
 #[test]
+fn raw_image_dimensions_reject_zero_and_oversized_pixels() {
+    assert!(matches!(
+        RawImageDimensions::new(0, 1).unwrap_err(),
+        ThumbnailError::UnsupportedRenderedThumbnail {
+            reason: "raw thumbnail dimensions must be non-zero",
+            ..
+        }
+    ));
+    assert!(matches!(
+        RawImageDimensions::new(4097, 4097).unwrap_err(),
+        ThumbnailError::UnsupportedRenderedThumbnail {
+            reason: "raw thumbnail resource limit exceeded",
+            ..
+        }
+    ));
+}
+
+#[test]
 fn raw_thumbnail_rejects_invalid_stride() {
     let pixels = [0; 6];
 
-    let error =
-        RawThumbnailImage::new(2, 1, 5, RawThumbnailPixelFormat::Rgb8, &pixels).unwrap_err();
+    let error = RawThumbnailImage::new(dimensions(2, 1), 5, RawThumbnailPixelFormat::Rgb8, &pixels)
+        .unwrap_err();
 
     assert!(matches!(
         error,
@@ -290,8 +315,8 @@ fn raw_thumbnail_rejects_invalid_stride() {
 fn raw_thumbnail_rejects_short_buffer() {
     let pixels = [0; 13];
 
-    let error =
-        RawThumbnailImage::new(2, 2, 8, RawThumbnailPixelFormat::Rgb8, &pixels).unwrap_err();
+    let error = RawThumbnailImage::new(dimensions(2, 2), 8, RawThumbnailPixelFormat::Rgb8, &pixels)
+        .unwrap_err();
 
     assert!(matches!(
         error,
