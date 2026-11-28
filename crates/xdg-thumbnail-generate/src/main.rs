@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command as ProcessCommand, ExitCode};
+use std::process::{Command as ProcessCommand, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -310,7 +310,7 @@ fn emit_generated_artifact(cli: &Cli) -> std::result::Result<Option<ExitCode>, S
 
 fn run(cli: &Cli) -> std::result::Result<u8, String> {
     let root = PersonalCacheRoot::resolve_from_env().map_err(|error| error.to_string())?;
-    let discovery = discover_thumbnailers();
+    let discovery = discover_thumbnailers()?;
     let thumbnailers = discovery.thumbnailers;
     let sandbox_backend_error = if cli.sandbox == SandboxArg::Required {
         check_required_sandbox_backend().err()
@@ -348,9 +348,16 @@ fn run(cli: &Cli) -> std::result::Result<u8, String> {
         0
     };
 
-    match cli.format {
-        FormatArg::Human => write_human(&records, &warnings, &summary, exit_code),
-        FormatArg::Jsonl => write_jsonl(&records, &warnings, &summary, exit_code),
+    let mut stdout = std::io::stdout().lock();
+    let written = match cli.format {
+        FormatArg::Human => write_human(&mut stdout, &records, &warnings, &summary, exit_code),
+        FormatArg::Jsonl => write_jsonl(&mut stdout, &records, &warnings, &summary, exit_code),
+    };
+    drop(stdout);
+    if let Err(error) = written {
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            return Err(error.to_string());
+        }
     }
 
     Ok(exit_code)
@@ -601,13 +608,15 @@ fn base_record(cli: &Cli, path: &Path, size: ThumbnailSize) -> EntryRecord {
 }
 
 fn write_human(
+    out: &mut impl Write,
     records: &[EntryRecord],
     warnings: &[WarningRecord],
     summary: &Summary,
     exit_code: u8,
-) {
+) -> std::io::Result<()> {
     for record in records {
-        println!(
+        writeln!(
+            out,
             "{} {} input={} uri={} thumbnailer-uri={} mime={} thumbnailer={} sandbox={} sandbox-applied={} cache={} applied={} reason={}",
             record.decision,
             record.namespace,
@@ -621,25 +630,27 @@ fn write_human(
             record.cache_path_display.as_deref().unwrap_or(""),
             record.applied,
             record.reason
-        );
+        )?;
         if let Some(error) = &record.error {
-            println!("error kind={} message={}", error.kind, error.message);
+            writeln!(out, "error kind={} message={}", error.kind, error.message)?;
         }
     }
     for warning in warnings {
-        println!(
+        writeln!(
+            out,
             "warning input={} mime={} thumbnailer={} reason={} message={}",
             warning.input_path_display.as_deref().unwrap_or(""),
             warning.mime_type.as_deref().unwrap_or(""),
             warning.thumbnailer,
             warning.reason,
             warning.error.message
-        );
+        )?;
     }
     if needs_sandbox_requirement(records) {
-        println!("sandbox requirement: {SANDBOX_REQUIREMENT}");
+        writeln!(out, "sandbox requirement: {SANDBOX_REQUIREMENT}")?;
     }
-    println!(
+    writeln!(
+        out,
         "summary requested={} planned={} generated={} kept={} skipped={} failed={} warnings={} exit-code={}",
         summary.requested,
         summary.planned,
@@ -649,7 +660,8 @@ fn write_human(
         summary.failed,
         summary.warnings,
         exit_code
-    );
+    )?;
+    Ok(())
 }
 
 #[expect(
@@ -657,22 +669,25 @@ fn write_human(
     reason = "serializing a plain record struct cannot fail"
 )]
 fn write_jsonl(
+    out: &mut impl Write,
     records: &[EntryRecord],
     warnings: &[WarningRecord],
     summary: &Summary,
     exit_code: u8,
-) {
+) -> std::io::Result<()> {
     for record in records {
-        println!(
+        writeln!(
+            out,
             "{}",
             serde_json::to_string(record).expect("serialize entry")
-        );
+        )?;
     }
     for warning in warnings {
-        println!(
+        writeln!(
+            out,
             "{}",
             serde_json::to_string(warning).expect("serialize warning")
-        );
+        )?;
     }
     let summary = SummaryRecord {
         schema_version: 0,
@@ -687,10 +702,12 @@ fn write_jsonl(
         sandbox_requirement: needs_sandbox_requirement(records).then_some(SANDBOX_REQUIREMENT),
         exit_code,
     };
-    println!(
+    writeln!(
+        out,
         "{}",
         serde_json::to_string(&summary).expect("serialize summary")
-    );
+    )?;
+    Ok(())
 }
 
 fn needs_sandbox_requirement(records: &[EntryRecord]) -> bool {
@@ -798,7 +815,7 @@ const fn installation_error_reason(error: &ThumbnailError) -> &'static str {
     }
 }
 
-fn discover_thumbnailers() -> Discovery {
+fn discover_thumbnailers() -> Result<Discovery, String> {
     let mut dirs = Vec::new();
     if let Some(data_home) = valid_data_home() {
         dirs.push(data_home.join("thumbnailers"));
@@ -811,8 +828,15 @@ fn discover_thumbnailers() -> Discovery {
     let mut thumbnailers = Vec::new();
     let mut warnings = Vec::new();
     for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(format!(
+                    "thumbnailer directory {} could not be read: {error}",
+                    dir.display()
+                ));
+            }
         };
         let mut paths = entries
             .filter_map(Result::ok)
@@ -850,10 +874,10 @@ fn discover_thumbnailers() -> Discovery {
             }
         }
     }
-    Discovery {
+    Ok(Discovery {
         thumbnailers,
         warnings,
-    }
+    })
 }
 
 fn parse_thumbnailer(path: &Path, filename: String) -> Result<Option<Thumbnailer>, String> {
@@ -1009,6 +1033,18 @@ impl ExecutionError {
     }
 }
 
+/// Generous bound on a thumbnailer output file buffered from disk; the library enforces the real
+/// decode limits.
+const MAX_THUMBNAILER_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
+
+fn read_thumbnailer_output(path: &Path) -> std::io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_THUMBNAILER_OUTPUT_BYTES.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the sandbox and non-sandbox runs share one execution path"
@@ -1075,6 +1111,12 @@ fn execute_thumbnailer(
         command
     };
 
+    // The CLI's stdout is the report stream, so thumbnailer output is discarded rather than
+    // interleaved into records, and a full pipe can never block the child.
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     let mut child = command.spawn().map_err(|error| {
         ExecutionError::new(
             if cli.sandbox == SandboxArg::Required {
@@ -1118,7 +1160,7 @@ fn execute_thumbnailer(
             sandbox_applied,
         ));
     }
-    let rendered = std::fs::read(&paths.host_output).map_err(|error| {
+    let rendered = read_thumbnailer_output(&paths.host_output).map_err(|error| {
         let reason = if error.kind() == std::io::ErrorKind::NotFound {
             "thumbnailer-output-missing"
         } else {
@@ -1126,6 +1168,13 @@ fn execute_thumbnailer(
         };
         ExecutionError::with_sandbox(reason, error.to_string(), sandbox_applied)
     })?;
+    if rendered.len() > MAX_THUMBNAILER_OUTPUT_BYTES {
+        return Err(ExecutionError::with_sandbox(
+            "output-normalization-failed",
+            "thumbnailer output exceeds the supported size",
+            sandbox_applied,
+        ));
+    }
     if xdg_thumbnail::ParsedThumbnailPng::parse(&rendered).is_err() {
         return Err(ExecutionError::with_sandbox(
             "output-invalid-png",
@@ -1221,7 +1270,11 @@ fn check_required_sandbox_backend() -> Result<(), ExecutionError> {
         .arg("--dir")
         .arg("/tmp");
     add_system_binds(&mut command);
-    command.arg(true_path);
+    command
+        .arg(true_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     let status = command.status().map_err(|error| {
         ExecutionError::new(
             "sandbox-unavailable",

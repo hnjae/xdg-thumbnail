@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 
 use assert_cmd::Command;
+use predicates::prelude::*;
 use serde_json::Value;
 use tempfile::TempDir;
 use xdg_thumbnail::ParsedThumbnailPng;
@@ -46,6 +47,58 @@ fn sandbox_off_executes_thumbnailer_and_installs_output() {
     let parsed = ParsedThumbnailPng::parse(&bytes).unwrap();
     assert_eq!(parsed.metadata().thumb_uri(), records[0]["uri"].as_str());
     assert_eq!(parsed.metadata().thumb_mime_type(), Some("image/png"));
+}
+
+#[test]
+fn thumbnailer_output_does_not_reach_the_report_stream() {
+    let fixture = Fixture::new();
+    let input = fixture.write_png_input("photo.png");
+    let script = fixture.write_script(
+        "noisy-thumbnailer",
+        "#!/bin/sh\necho noise-on-stdout\necho noise-on-stderr >&2\ncp \"$1\" \"$2\"\n",
+    );
+    fixture.write_thumbnailer(
+        "noisy.thumbnailer",
+        &format!("{} %i %o %s", script.display()),
+        "image/png;",
+    );
+
+    let records = fixture.run_jsonl([
+        "--size",
+        "normal",
+        "--sandbox",
+        "off",
+        "--format",
+        "jsonl",
+        input.to_str().unwrap(),
+    ]);
+
+    assert_eq!(records[0]["decision"], "generated");
+    assert_eq!(records.last().unwrap()["event"], "summary");
+}
+
+#[test]
+fn unreadable_thumbnailer_directory_aborts_before_reporting() {
+    let fixture = Fixture::new();
+    let input = fixture.write_png_input("photo.png");
+    std::fs::write(
+        fixture.data_home.path().join("thumbnailers"),
+        b"not a directory",
+    )
+    .unwrap();
+
+    fixture
+        .command([
+            "--sandbox",
+            "off",
+            "--size",
+            "normal",
+            "--format",
+            "jsonl",
+            input.to_str().unwrap(),
+        ])
+        .code(3)
+        .stderr(predicate::str::contains("thumbnailer directory"));
 }
 
 #[test]

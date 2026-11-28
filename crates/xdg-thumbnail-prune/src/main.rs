@@ -388,9 +388,18 @@ fn run(cli: &Cli) -> std::result::Result<u8, String> {
         records.push(record);
     }
 
-    match cli.format {
-        FormatArg::Human => write_human(&records, &summary, cli.age_basis, cli.verbose),
-        FormatArg::Jsonl => write_jsonl(&records, &summary, cli.age_basis),
+    let mut stdout = std::io::stdout().lock();
+    let written = match cli.format {
+        FormatArg::Human => {
+            write_human(&mut stdout, &records, &summary, cli.age_basis, cli.verbose)
+        }
+        FormatArg::Jsonl => write_jsonl(&mut stdout, &records, &summary, cli.age_basis),
+    };
+    drop(stdout);
+    if let Err(error) = written {
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            return Err(error.to_string());
+        }
     }
 
     if summary.deletion_failed {
@@ -449,6 +458,17 @@ impl Verdict {
             reason: Some("original-unverifiable"),
             error: Some(ErrorRecord {
                 kind: "original-unverifiable",
+                message,
+            }),
+        }
+    }
+
+    const fn unreadable(message: String) -> Self {
+        Self {
+            decision: Decision::Skip,
+            reason: Some("unreadable-entry"),
+            error: Some(ErrorRecord {
+                kind: "unreadable-entry",
                 message,
             }),
         }
@@ -625,9 +645,12 @@ fn evaluate_local_file(
             return Verdict::unverifiable(read_error.to_string());
         }
     };
-    let Ok(bytes) = std::fs::read(context.entry.path()) else {
-        record_nonfatal_error(summary);
-        return Verdict::skip(Some("unreadable-entry"));
+    let bytes = match std::fs::read(context.entry.path()) {
+        Ok(bytes) => bytes,
+        Err(read_error) => {
+            record_nonfatal_error(summary);
+            return Verdict::unreadable(read_error.to_string());
+        }
     };
     let validation = successful_size(context.entry.namespace()).map_or_else(
         || validate_personal_failure_entry(&bytes, &original),
@@ -739,7 +762,13 @@ fn is_missing_original_error(error: &ThumbnailError) -> bool {
     }
 }
 
-fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisArg, verbose: bool) {
+fn write_human(
+    out: &mut impl Write,
+    records: &[EntryRecord],
+    summary: &Summary,
+    age_basis: AgeBasisArg,
+    verbose: bool,
+) -> std::io::Result<()> {
     for record in records {
         if record.decision == Decision::Keep && !verbose {
             continue;
@@ -765,7 +794,8 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
             let timestamp = record
                 .timestamp
                 .map_or_else(|| "none".to_owned(), |timestamp| timestamp.to_string());
-            println!(
+            writeln!(
+                out,
                 "{action} {} uri={} class={} decision={} applied={} reason={} basis={} timestamp={} access-time-preservation={} error={}",
                 record.thumbnail_path_display,
                 record.uri.as_deref().unwrap_or(""),
@@ -777,9 +807,10 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
                 timestamp,
                 record.access_time_preservation,
                 error
-            );
+            )?;
         } else {
-            println!(
+            writeln!(
+                out,
                 "{action} {} uri={} class={} decision={} applied={} reason={} basis={} error={}",
                 record.thumbnail_path_display,
                 record.uri.as_deref().unwrap_or(""),
@@ -789,10 +820,11 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
                 record.reason.unwrap_or("none"),
                 record.age_basis.as_str(),
                 error
-            );
+            )?;
         }
     }
-    println!(
+    writeln!(
+        out,
         "summary scanned={} kept={} would-delete={} deleted={} skipped={} errors={} basis={} timestamp-unavailable={} timestamp-unreliable={} timestamp-preservation-unavailable={}",
         summary.scanned,
         summary.kept,
@@ -804,28 +836,36 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
         summary.timestamp_unavailable,
         summary.timestamp_unreliable,
         summary.timestamp_preservation_unavailable
-    );
+    )?;
     if age_basis == AgeBasisArg::AccessTime
         && (summary.timestamp_unavailable > 0
             || summary.timestamp_unreliable > 0
             || summary.timestamp_preservation_unavailable > 0)
     {
-        println!(
+        writeln!(
+            out,
             "hint: mtime cleanup is more portable and more aggressive; for example: xdg-thumbnail-prune --older-than 30d --age-basis mtime"
-        );
+        )?;
     }
+    Ok(())
 }
 
 #[expect(
     clippy::expect_used,
     reason = "serializing a plain record struct cannot fail"
 )]
-fn write_jsonl(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisArg) {
+fn write_jsonl(
+    out: &mut impl Write,
+    records: &[EntryRecord],
+    summary: &Summary,
+    age_basis: AgeBasisArg,
+) -> std::io::Result<()> {
     for record in records {
-        println!(
+        writeln!(
+            out,
             "{}",
             serde_json::to_string(record).expect("serialize entry record")
-        );
+        )?;
     }
     let summary_record = SummaryRecord {
         schema_version: 0,
@@ -841,10 +881,12 @@ fn write_jsonl(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
         timestamp_unreliable: summary.timestamp_unreliable,
         timestamp_preservation_unavailable: summary.timestamp_preservation_unavailable,
     };
-    println!(
+    writeln!(
+        out,
         "{}",
         serde_json::to_string(&summary_record).expect("serialize summary record")
-    );
+    )?;
+    Ok(())
 }
 
 struct Classifier {
