@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
-use std::ffi::OsString;
+use base64::Engine;
+use clap::{CommandFactory, Parser, ValueEnum};
+use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-use base64::Engine;
-use clap::{CommandFactory, Parser, ValueEnum};
-use serde::Serialize;
 use xdg_thumbnail::{
     AccessTimePreservation, CacheEntryInspection, CacheEntryInspectionOutcome, CacheEntryProblem,
     CacheNamespace, NonstandardEntryPolicy, OriginalUriIdentity, PersonalCacheRoot,
@@ -19,7 +17,7 @@ use xdg_thumbnail::{
 };
 
 #[cfg(unix)]
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
@@ -288,7 +286,7 @@ fn run(cli: &Cli) -> std::result::Result<u8, String> {
     let mut summary = Summary::default();
     let mut records = Vec::new();
     for entry in entries {
-        let record = evaluate_entry(&root, cli, &classifier, entry, &mut summary);
+        let record = evaluate_entry(cli, &classifier, entry, &mut summary);
         records.push(record);
     }
 
@@ -306,12 +304,60 @@ fn run(cli: &Cli) -> std::result::Result<u8, String> {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the classification table reads as one pass over the entry"
-)]
+/// Shared facts needed to decide what to do with one inspected cache entry.
+struct EntryContext<'a> {
+    cli: &'a Cli,
+    entry: &'a CacheEntryInspection,
+    uri: Option<&'a PersonalOriginalUri>,
+    classification: UriClass,
+    timestamp: Option<SystemTime>,
+}
+
+/// Decision and diagnostic facts for one inspected cache entry.
+struct Verdict {
+    decision: Decision,
+    reason: Option<&'static str>,
+    error: Option<ErrorRecord>,
+}
+
+impl Verdict {
+    const fn keep() -> Self {
+        Self {
+            decision: Decision::Keep,
+            reason: None,
+            error: None,
+        }
+    }
+
+    const fn skip(reason: Option<&'static str>) -> Self {
+        Self {
+            decision: Decision::Skip,
+            reason,
+            error: None,
+        }
+    }
+
+    const fn delete(reason: &'static str) -> Self {
+        Self {
+            decision: Decision::Delete,
+            reason: Some(reason),
+            error: None,
+        }
+    }
+
+    const fn unverifiable(message: String) -> Self {
+        Self {
+            decision: Decision::Skip,
+            reason: Some("original-unverifiable"),
+            error: Some(ErrorRecord {
+                kind: "original-unverifiable",
+                message,
+            }),
+        }
+    }
+}
+
 fn evaluate_entry(
-    _root: &PersonalCacheRoot,
     cli: &Cli,
     classifier: &Classifier,
     entry: CacheEntryInspection,
@@ -329,120 +375,25 @@ fn evaluate_entry(
         .as_ref()
         .map_or(UriClass::Unknown, |uri| classifier.classify(uri));
     let timestamp = selected_timestamp(&entry, cli.age_basis);
-    let mut decision = Decision::Keep;
-    let mut reason = None;
-    let mut error = None;
+    let context = EntryContext {
+        cli,
+        entry: &entry,
+        uri: uri.as_ref(),
+        classification,
+        timestamp,
+    };
 
-    if let CacheEntryInspectionOutcome::Invalid(problems) = entry.outcome() {
-        if problems.contains(&CacheEntryProblem::NonstandardFilename) {
-            decision = Decision::Skip;
-            reason = Some("nonstandard-filename");
-        } else if only_nonconforming(problems) {
-            if let Some(uri) = &uri {
-                match classification {
-                    UriClass::LocalStableFile => {
-                        evaluate_local_file(
-                            uri,
-                            &entry,
-                            cli,
-                            &mut decision,
-                            &mut reason,
-                            &mut error,
-                            summary,
-                        );
-                    }
-                    UriClass::Remote
-                    | UriClass::ArchiveOrVirtual
-                    | UriClass::LocalRemovableOrPortal => {
-                        evaluate_age_based(
-                            &entry,
-                            cli,
-                            classification,
-                            timestamp,
-                            &mut decision,
-                            &mut reason,
-                            summary,
-                        );
-                    }
-                    UriClass::Unknown => {
-                        decision = Decision::Skip;
-                        reason = first_nonconforming_reason(problems);
-                    }
-                }
-            } else {
-                decision = Decision::Skip;
-                reason = first_nonconforming_reason(problems);
-            }
-        } else if problems.contains(&CacheEntryProblem::InvalidPngStructure) {
-            decision = Decision::Delete;
-            reason = Some("invalid-png-structure");
-        } else if has_metadata_kind(problems, ThumbnailMetadataProblemKind::MissingRequired) {
-            decision = Decision::Delete;
-            reason = Some("missing-required-metadata");
-        } else if has_metadata_kind(problems, ThumbnailMetadataProblemKind::InvalidSyntax) {
-            decision = Decision::Delete;
-            reason = Some("invalid-metadata-syntax");
-        } else if problems.contains(&CacheEntryProblem::UriFilenameMismatch) {
-            decision = Decision::Delete;
-            reason = Some("uri-filename-mismatch");
-        } else if problems.contains(&CacheEntryProblem::NonconformingPngFormat) {
-            decision = Decision::Skip;
-            reason = Some("nonconforming-format");
-        } else if problems.contains(&CacheEntryProblem::DimensionsExceedNamespace) {
-            decision = Decision::Skip;
-            reason = Some("nonconforming-dimensions");
-        } else if problems.contains(&CacheEntryProblem::ResourceLimitExceeded) {
-            decision = Decision::Skip;
-            reason = Some("resource-limit-exceeded");
-        } else {
-            decision = Decision::Skip;
-            reason = Some("unreadable-entry");
-            record_nonfatal_error(summary);
-        }
-    } else if let Some(uri) = &uri {
-        match classification {
-            UriClass::LocalStableFile => {
-                evaluate_local_file(
-                    uri,
-                    &entry,
-                    cli,
-                    &mut decision,
-                    &mut reason,
-                    &mut error,
-                    summary,
-                );
-            }
-            UriClass::Remote | UriClass::ArchiveOrVirtual | UriClass::LocalRemovableOrPortal => {
-                evaluate_age_based(
-                    &entry,
-                    cli,
-                    classification,
-                    timestamp,
-                    &mut decision,
-                    &mut reason,
-                    summary,
-                );
-            }
-            UriClass::Unknown => {
-                decision = Decision::Skip;
-                reason = Some("original-unverifiable");
-            }
-        }
-    } else {
-        decision = Decision::Skip;
-        reason = Some("original-unverifiable");
-    }
-
+    let mut verdict = decide_entry(&context, summary);
     if is_failure_namespace(entry.namespace())
-        && decision == Decision::Delete
+        && verdict.decision == Decision::Delete
         && !cli.allow_delete_failures
     {
-        decision = Decision::Skip;
-        reason = Some("failure-deletion-not-enabled");
+        verdict = Verdict::skip(Some("failure-deletion-not-enabled"));
     }
 
     let mut applied = false;
-    if decision == Decision::Delete {
+    let mut error = verdict.error;
+    if verdict.decision == Decision::Delete {
         if cli.delete {
             match entry.into_handle().remove() {
                 Ok(()) => {
@@ -461,7 +412,7 @@ fn evaluate_entry(
         } else {
             summary.would_delete += 1;
         }
-    } else if decision == Decision::Skip {
+    } else if verdict.decision == Decision::Skip {
         summary.skipped += 1;
     } else {
         summary.kept += 1;
@@ -475,9 +426,9 @@ fn evaluate_entry(
         uri: uri_text,
         namespace,
         classification: classification.as_str(),
-        decision: decision.as_str(),
+        decision: verdict.decision.as_str(),
         applied,
-        reason,
+        reason: verdict.reason,
         age_basis: age_basis_name(cli.age_basis),
         timestamp: timestamp.and_then(system_time_seconds),
         access_time_preservation,
@@ -485,84 +436,150 @@ fn evaluate_entry(
     }
 }
 
-fn evaluate_local_file(
-    uri: &PersonalOriginalUri,
-    entry: &CacheEntryInspection,
-    cli: &Cli,
-    decision: &mut Decision,
-    reason: &mut Option<&'static str>,
-    error: &mut Option<ErrorRecord>,
+fn decide_entry(context: &EntryContext<'_>, summary: &mut Summary) -> Verdict {
+    if let CacheEntryInspectionOutcome::Invalid(problems) = context.entry.outcome() {
+        return decide_invalid(context, problems, summary);
+    }
+    match (context.uri, context.classification) {
+        (Some(uri), UriClass::LocalStableFile) => evaluate_local_file(context, uri, summary),
+        (
+            Some(_),
+            UriClass::Remote | UriClass::ArchiveOrVirtual | UriClass::LocalRemovableOrPortal,
+        ) => evaluate_age_based(context, summary),
+        _ => Verdict::skip(Some("original-unverifiable")),
+    }
+}
+
+fn decide_invalid(
+    context: &EntryContext<'_>,
+    problems: &[CacheEntryProblem],
     summary: &mut Summary,
-) {
-    let Some(path) = local_file_uri_to_path(uri.as_str()) else {
-        *decision = Decision::Skip;
-        *reason = Some("original-unverifiable");
-        return;
+) -> Verdict {
+    if problems.contains(&CacheEntryProblem::NonstandardFilename) {
+        return Verdict::skip(Some("nonstandard-filename"));
+    }
+    if only_nonconforming(problems) {
+        return match (context.uri, context.classification) {
+            (Some(uri), UriClass::LocalStableFile) => evaluate_local_file(context, uri, summary),
+            (
+                Some(_),
+                UriClass::Remote | UriClass::ArchiveOrVirtual | UriClass::LocalRemovableOrPortal,
+            ) => evaluate_age_based(context, summary),
+            _ => Verdict::skip(first_nonconforming_reason(problems)),
+        };
+    }
+    if problems.contains(&CacheEntryProblem::InvalidPngStructure) {
+        return Verdict::delete("invalid-png-structure");
+    }
+    if has_metadata_kind(problems, ThumbnailMetadataProblemKind::MissingRequired) {
+        return Verdict::delete("missing-required-metadata");
+    }
+    if has_metadata_kind(problems, ThumbnailMetadataProblemKind::InvalidSyntax) {
+        return Verdict::delete("invalid-metadata-syntax");
+    }
+    if problems.contains(&CacheEntryProblem::UriFilenameMismatch) {
+        return Verdict::delete("uri-filename-mismatch");
+    }
+    if problems.contains(&CacheEntryProblem::NonconformingPngFormat) {
+        return Verdict::skip(Some("nonconforming-format"));
+    }
+    if problems.contains(&CacheEntryProblem::DimensionsExceedNamespace) {
+        return Verdict::skip(Some("nonconforming-dimensions"));
+    }
+    if problems.contains(&CacheEntryProblem::ResourceLimitExceeded) {
+        return Verdict::skip(Some("resource-limit-exceeded"));
+    }
+    record_nonfatal_error(summary);
+    Verdict::skip(Some("unreadable-entry"))
+}
+
+fn evaluate_local_file(
+    context: &EntryContext<'_>,
+    uri: &PersonalOriginalUri,
+    summary: &mut Summary,
+) -> Verdict {
+    let Some(path) = uri.to_local_path() else {
+        return Verdict::skip(Some("original-unverifiable"));
     };
     let original = match ReadablePersonalOriginalIdentity::from_local_path(&path) {
         Ok(original) => original,
         Err(read_error) if is_not_found_error(&read_error) => {
-            *decision = Decision::Delete;
-            *reason = Some("original-missing");
-            return;
+            return Verdict::delete("original-missing");
         }
         Err(read_error) => {
-            *decision = Decision::Skip;
-            *reason = Some("original-unverifiable");
-            *error = Some(ErrorRecord {
-                kind: "original-unverifiable",
-                message: read_error.to_string(),
-            });
             record_nonfatal_error(summary);
-            return;
+            return Verdict::unverifiable(read_error.to_string());
         }
     };
-    let Ok(bytes) = std::fs::read(entry.path()) else {
-        *decision = Decision::Skip;
-        *reason = Some("unreadable-entry");
+    let Ok(bytes) = std::fs::read(context.entry.path()) else {
         record_nonfatal_error(summary);
-        return;
+        return Verdict::skip(Some("unreadable-entry"));
     };
-    let validation = successful_size(entry.namespace()).map_or_else(
+    let validation = successful_size(context.entry.namespace()).map_or_else(
         || validate_personal_failure_entry(&bytes, &original),
         |size| validate_personal_thumbnail(&bytes, &original, size),
     );
     match validation {
-        PersonalValidationOutcome::FullyVerified => {
-            *decision = Decision::Keep;
-            *reason = None;
-        }
+        PersonalValidationOutcome::FullyVerified => Verdict::keep(),
         PersonalValidationOutcome::Invalid(problems)
             if has_metadata_kind(&problems, ThumbnailMetadataProblemKind::ValueMismatch) =>
         {
-            if cli.delete_stale_local && cli.delete {
-                *decision = Decision::Delete;
+            if context.cli.delete_stale_local && context.cli.delete {
+                Verdict::delete("stale-local-metadata")
             } else {
-                *decision = Decision::Stale;
+                Verdict {
+                    decision: Decision::Stale,
+                    reason: Some("stale-local-metadata"),
+                    error: None,
+                }
             }
-            *reason = Some("stale-local-metadata");
         }
         PersonalValidationOutcome::Invalid(problems)
             if has_metadata_kind(&problems, ThumbnailMetadataProblemKind::InvalidSyntax) =>
         {
-            *decision = Decision::Delete;
-            *reason = Some("invalid-metadata-syntax");
+            Verdict::delete("invalid-metadata-syntax")
         }
         PersonalValidationOutcome::Invalid(problems)
             if has_metadata_kind(&problems, ThumbnailMetadataProblemKind::MissingRequired) =>
         {
-            *decision = Decision::Delete;
-            *reason = Some("missing-required-metadata");
+            Verdict::delete("missing-required-metadata")
         }
         PersonalValidationOutcome::Invalid(problems) if only_nonconforming(&problems) => {
-            *decision = Decision::Skip;
-            *reason = first_nonconforming_reason(&problems);
+            Verdict::skip(first_nonconforming_reason(&problems))
         }
-        _ => {
-            *decision = Decision::Skip;
-            *reason = Some("original-unverifiable");
-        }
+        _ => Verdict::skip(Some("original-unverifiable")),
     }
+}
+
+fn evaluate_age_based(context: &EntryContext<'_>, summary: &mut Summary) -> Verdict {
+    let cli = context.cli;
+    if cli.age_basis == AgeBasisArg::AccessTime
+        && context
+            .entry
+            .timestamps()
+            .access_time_preserved_during_inspection()
+            != AccessTimePreservation::Preserved
+    {
+        summary.timestamp_preservation_unavailable += 1;
+        return Verdict::skip(Some("timestamp-preservation-unavailable"));
+    }
+    let Some(timestamp) = context.timestamp else {
+        summary.timestamp_unavailable += 1;
+        return Verdict::skip(Some("timestamp-unavailable"));
+    };
+    let older_than_threshold = SystemTime::now()
+        .duration_since(timestamp)
+        .is_ok_and(|age| age >= cli.older_than);
+    if !older_than_threshold {
+        return Verdict::keep();
+    }
+    let reason = match context.classification {
+        UriClass::Remote => "remote-older-than-threshold",
+        UriClass::ArchiveOrVirtual => "virtual-older-than-threshold",
+        UriClass::LocalRemovableOrPortal => "removable-older-than-threshold",
+        UriClass::LocalStableFile | UriClass::Unknown => "older-than-threshold",
+    };
+    Verdict::delete(reason)
 }
 
 fn has_metadata_kind(problems: &[CacheEntryProblem], kind: ThumbnailMetadataProblemKind) -> bool {
@@ -602,44 +619,6 @@ fn is_not_found_error(error: &ThumbnailError) -> bool {
         error,
         ThumbnailError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound
     )
-}
-
-fn evaluate_age_based(
-    entry: &CacheEntryInspection,
-    cli: &Cli,
-    classification: UriClass,
-    timestamp: Option<SystemTime>,
-    decision: &mut Decision,
-    reason: &mut Option<&'static str>,
-    summary: &mut Summary,
-) {
-    if cli.age_basis == AgeBasisArg::AccessTime
-        && entry.timestamps().access_time_preserved_during_inspection()
-            != AccessTimePreservation::Preserved
-    {
-        *decision = Decision::Skip;
-        *reason = Some("timestamp-preservation-unavailable");
-        summary.timestamp_preservation_unavailable += 1;
-        return;
-    }
-    let Some(timestamp) = timestamp else {
-        *decision = Decision::Skip;
-        *reason = Some("timestamp-unavailable");
-        summary.timestamp_unavailable += 1;
-        return;
-    };
-    let older_than_threshold = SystemTime::now()
-        .duration_since(timestamp)
-        .is_ok_and(|age| age >= cli.older_than);
-    if older_than_threshold {
-        *decision = Decision::Delete;
-        *reason = Some(match classification {
-            UriClass::Remote => "remote-older-than-threshold",
-            UriClass::ArchiveOrVirtual => "virtual-older-than-threshold",
-            UriClass::LocalRemovableOrPortal => "removable-older-than-threshold",
-            UriClass::LocalStableFile | UriClass::Unknown => "older-than-threshold",
-        });
-    }
 }
 
 fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisArg, verbose: bool) {
@@ -732,7 +711,6 @@ fn write_jsonl(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
 
 struct Classifier {
     removable_prefixes: Vec<PathBuf>,
-    ignore_fhs_media: bool,
 }
 
 impl Classifier {
@@ -748,18 +726,17 @@ impl Classifier {
         if !cli.ignore_fhs_media {
             removable_prefixes.push(PathBuf::from("/media"));
         }
-        Self {
-            removable_prefixes,
-            ignore_fhs_media: cli.ignore_fhs_media,
-        }
+        Self { removable_prefixes }
     }
 
     fn classify(&self, uri: &PersonalOriginalUri) -> UriClass {
-        let text = uri.as_str();
-        let scheme = text.split_once(':').map_or("", |(scheme, _)| scheme);
+        let scheme = uri
+            .as_str()
+            .split_once(':')
+            .map_or("", |(scheme, _)| scheme);
         match scheme {
             "file" => {
-                let Some(path) = local_file_uri_to_path(text) else {
+                let Some(path) = uri.to_local_path() else {
                     return UriClass::Unknown;
                 };
                 if self
@@ -769,7 +746,6 @@ impl Classifier {
                 {
                     UriClass::LocalRemovableOrPortal
                 } else {
-                    let _ = self.ignore_fhs_media;
                     UriClass::LocalStableFile
                 }
             }
@@ -850,55 +826,10 @@ fn path_bytes_b64(_path: &Path) -> Option<String> {
     None
 }
 
-#[cfg(unix)]
-fn local_file_uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file:")?;
-    let path = if let Some(path) = rest.strip_prefix("///") {
-        format!("/{path}")
-    } else {
-        let path = rest.strip_prefix("//localhost/")?;
-        format!("/{path}")
-    };
-    let bytes = percent_decode(path.as_bytes())?;
-    Some(PathBuf::from(OsString::from_vec(bytes)))
-}
-
-#[cfg(not(unix))]
-fn local_file_uri_to_path(_uri: &str) -> Option<PathBuf> {
-    None
-}
-
-fn percent_decode(input: &[u8]) -> Option<Vec<u8>> {
-    let mut output = Vec::with_capacity(input.len());
-    let mut i = 0;
-    while let Some(&byte) = input.get(i) {
-        if byte == b'%' {
-            let high = hex_value(*input.get(i + 1)?)?;
-            let low = hex_value(*input.get(i + 2)?)?;
-            output.push(high << 4 | low);
-            i += 3;
-        } else {
-            output.push(byte);
-            i += 1;
-        }
-    }
-    Some(output)
-}
-
-const fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
 fn parse_duration(input: &str) -> Result<Duration, String> {
-    if input.len() < 2 {
-        return Err("duration must include a unit suffix".to_owned());
-    }
-    let (number, unit) = input.split_at(input.len() - 1);
+    let Some((number, unit)) = input.split_at_checked(input.len().saturating_sub(1)) else {
+        return Err("duration must be a positive integer followed by s, m, h, or d".to_owned());
+    };
     let value = number.parse::<u64>().map_err(|_error| {
         "duration must be a positive integer followed by s, m, h, or d".to_owned()
     })?;

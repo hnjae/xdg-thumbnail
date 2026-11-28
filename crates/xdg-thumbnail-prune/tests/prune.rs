@@ -95,6 +95,18 @@ fn deletes_missing_local_originals_with_jsonl_report_when_requested() {
 }
 
 #[test]
+fn rejects_durations_that_are_not_ascii_integer_and_unit() {
+    Command::cargo_bin("xdg-thumbnail-prune")
+        .unwrap()
+        .args(["--older-than", "30д"])
+        .assert()
+        .code(2)
+        .stderr(predicates::str::contains(
+            "duration must be a positive integer followed by s, m, h, or d",
+        ));
+}
+
+#[test]
 fn failure_deletion_opt_in_requires_failure_scope() {
     Command::cargo_bin("xdg-thumbnail-prune")
         .unwrap()
