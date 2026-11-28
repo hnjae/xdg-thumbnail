@@ -22,7 +22,8 @@ fn generates_completion_without_inputs() {
         .args(["--generate-completion", "bash"])
         .assert()
         .success()
-        .stdout(predicates::str::contains("_xdg-thumbnail-generate"));
+        .stdout(predicates::str::contains("complete -F"))
+        .stdout(predicates::str::contains("xdg-thumbnail-generate"));
 }
 
 #[test]
