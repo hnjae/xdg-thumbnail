@@ -141,11 +141,13 @@ enum ScopeArg {
     All,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, ValueEnum)]
 enum AgeBasisArg {
     #[value(name = "atime")]
+    #[serde(rename = "atime")]
     AccessTime,
     #[value(name = "mtime")]
+    #[serde(rename = "mtime")]
     ModificationTime,
 }
 
@@ -170,7 +172,8 @@ struct Summary {
     timestamp_preservation_unavailable: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 enum UriClass {
     LocalStableFile,
     LocalRemovableOrPortal,
@@ -191,7 +194,8 @@ impl UriClass {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 enum Decision {
     Keep,
     Delete,
@@ -218,11 +222,11 @@ struct EntryRecord {
     thumbnail_path_bytes_b64: Option<String>,
     uri: Option<String>,
     namespace: String,
-    classification: &'static str,
-    decision: &'static str,
+    classification: UriClass,
+    decision: Decision,
     applied: bool,
     reason: Option<&'static str>,
-    age_basis: &'static str,
+    age_basis: AgeBasisArg,
     timestamp: Option<i64>,
     access_time_preservation: &'static str,
     error: Option<ErrorRecord>,
@@ -244,7 +248,7 @@ struct SummaryRecord {
     deleted: u64,
     skipped: u64,
     errors: u64,
-    age_basis: &'static str,
+    age_basis: AgeBasisArg,
     timestamp_unavailable: u64,
     timestamp_unreliable: u64,
     timestamp_preservation_unavailable: u64,
@@ -512,11 +516,11 @@ fn evaluate_entry(
         thumbnail_path_bytes_b64,
         uri: uri_text,
         namespace,
-        classification: classification.as_str(),
-        decision: verdict.decision.as_str(),
+        classification,
+        decision: verdict.decision,
         applied,
         reason: verdict.reason,
-        age_basis: age_basis_name(cli.age_basis),
+        age_basis: cli.age_basis,
         timestamp: timestamp.and_then(system_time_seconds),
         access_time_preservation,
         error,
@@ -714,7 +718,7 @@ fn is_missing_original_error(error: &ThumbnailError) -> bool {
 
 fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisArg, verbose: bool) {
     for record in records {
-        if record.decision == "keep" && !verbose {
+        if record.decision == Decision::Keep && !verbose {
             continue;
         }
         let action = if record
@@ -723,12 +727,12 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
             .is_some_and(|error| error.kind == "delete-failed")
         {
             "delete-failed"
-        } else if record.decision == "delete" && record.applied {
+        } else if record.decision == Decision::Delete && record.applied {
             "deleted"
-        } else if record.decision == "delete" {
+        } else if record.decision == Decision::Delete {
             "would-delete"
         } else {
-            record.decision
+            record.decision.as_str()
         };
         let error = record.error.as_ref().map_or_else(
             || "none".to_owned(),
@@ -742,11 +746,11 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
                 "{action} {} uri={} class={} decision={} applied={} reason={} basis={} timestamp={} access-time-preservation={} error={}",
                 record.thumbnail_path_display,
                 record.uri.as_deref().unwrap_or(""),
-                record.classification,
-                record.decision,
+                record.classification.as_str(),
+                record.decision.as_str(),
                 record.applied,
                 record.reason.unwrap_or("none"),
-                record.age_basis,
+                age_basis_name(record.age_basis),
                 timestamp,
                 record.access_time_preservation,
                 error
@@ -756,11 +760,11 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
                 "{action} {} uri={} class={} decision={} applied={} reason={} basis={} error={}",
                 record.thumbnail_path_display,
                 record.uri.as_deref().unwrap_or(""),
-                record.classification,
-                record.decision,
+                record.classification.as_str(),
+                record.decision.as_str(),
                 record.applied,
                 record.reason.unwrap_or("none"),
-                record.age_basis,
+                age_basis_name(record.age_basis),
                 error
             );
         }
@@ -809,7 +813,7 @@ fn write_jsonl(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
         deleted: summary.deleted,
         skipped: summary.skipped,
         errors: summary.errors,
-        age_basis: age_basis_name(age_basis),
+        age_basis,
         timestamp_unavailable: summary.timestamp_unavailable,
         timestamp_unreliable: summary.timestamp_unreliable,
         timestamp_preservation_unavailable: summary.timestamp_preservation_unavailable,

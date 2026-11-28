@@ -137,11 +137,11 @@ const SANDBOX_HELP: &str = "Sandbox mode. The default requires Linux bubblewrap 
 const SANDBOX_REQUIREMENT: &str = "default sandbox mode requires Linux bubblewrap support and never falls back to unsandboxed execution; use --sandbox off only if you intentionally trust the selected thumbnailer";
 /// Directory the sandbox creates to hold the bound host input.
 const SANDBOX_RUN_DIR: &str = "/run/xdg-thumbnail";
-/// Input path a sandboxed thumbnailer receives for `%i`.
+/// Input path a sandboxed thumbnailer receives for `%i`, inside the run directory above.
 const SANDBOX_INPUT_PATH: &str = "/run/xdg-thumbnail/input";
 /// Directory the sandbox binds the host output directory into.
 const SANDBOX_OUTPUT_DIR: &str = "/tmp";
-/// Output path a sandboxed thumbnailer receives for `%o`.
+/// Output path a sandboxed thumbnailer receives for `%o`, inside the bound output directory.
 const SANDBOX_OUTPUT_PATH: &str = "/tmp/thumbnail.png";
 
 /// Paths a thumbnailer sees, plus the host path this process reads its output from.
