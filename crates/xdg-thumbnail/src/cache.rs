@@ -1091,8 +1091,12 @@ pub struct PersonalThumbnailLookupRequest {
 
 impl PersonalThumbnailLookupRequest {
     /// Creates an owned personal-cache lookup request.
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "request constructors stay non-const so validation can be added later"
+    )]
     #[must_use]
-    pub const fn new(
+    pub fn new(
         root: PersonalCacheRoot,
         original: ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
@@ -1198,8 +1202,12 @@ pub struct PersonalThumbnailMaterializationRequest {
 
 impl PersonalThumbnailMaterializationRequest {
     /// Creates an owned personal-cache materialization request.
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "request constructors stay non-const so validation can be added later"
+    )]
     #[must_use]
-    pub const fn new(
+    pub fn new(
         root: PersonalCacheRoot,
         original: ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
@@ -1319,8 +1327,12 @@ pub struct PersonalThumbnailInstallRequest {
 
 impl PersonalThumbnailInstallRequest {
     /// Creates an owned personal-cache install request.
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "request constructors stay non-const so validation can be added later"
+    )]
     #[must_use]
-    pub const fn new(
+    pub fn new(
         root: PersonalCacheRoot,
         original: ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
@@ -1404,8 +1416,12 @@ pub struct PersonalThumbnailRawInstallRequest {
 
 impl PersonalThumbnailRawInstallRequest {
     /// Creates an owned personal-cache raw install request.
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "request constructors stay non-const so validation can be added later"
+    )]
     #[must_use]
-    pub const fn new(
+    pub fn new(
         root: PersonalCacheRoot,
         original: ReadablePersonalOriginalIdentity,
         size: ThumbnailSize,
@@ -1488,8 +1504,12 @@ pub struct FailureEntryWriteRequest {
 
 impl FailureEntryWriteRequest {
     /// Creates an owned failure-entry write request.
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "request constructors stay non-const so validation can be added later"
+    )]
     #[must_use]
-    pub const fn new(
+    pub fn new(
         root: PersonalCacheRoot,
         original: ReadablePersonalOriginalIdentity,
         namespace: FailureNamespace,
@@ -1565,8 +1585,12 @@ pub struct PersonalThumbnailInspectionRequest {
 
 impl PersonalThumbnailInspectionRequest {
     /// Creates an owned personal-cache inspection request.
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "request constructors stay non-const so validation can be added later"
+    )]
     #[must_use]
-    pub const fn new(
+    pub fn new(
         root: PersonalCacheRoot,
         sizes: Vec<ThumbnailSize>,
         nonstandard_entry_policy: NonstandardEntryPolicy,
@@ -1627,11 +1651,12 @@ pub struct FailureEntryInspectionRequest {
 
 impl FailureEntryInspectionRequest {
     /// Creates an owned failure-entry inspection request.
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "request constructors stay non-const so validation can be added later"
+    )]
     #[must_use]
-    pub const fn new(
-        root: PersonalCacheRoot,
-        nonstandard_entry_policy: NonstandardEntryPolicy,
-    ) -> Self {
+    pub fn new(root: PersonalCacheRoot, nonstandard_entry_policy: NonstandardEntryPolicy) -> Self {
         Self {
             root,
             nonstandard_entry_policy,
@@ -1684,8 +1709,12 @@ pub struct SharedThumbnailLookupRequest {
 
 impl SharedThumbnailLookupRequest {
     /// Creates an owned shared-repository lookup request.
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "request constructors stay non-const so validation can be added later"
+    )]
     #[must_use]
-    pub const fn new(
+    pub fn new(
         context: SharedRepositoryContext,
         original_facts: SharedOriginalFacts,
         size: ThumbnailSize,
@@ -1792,8 +1821,12 @@ pub struct SharedToPersonalThumbnailMaterializationRequest {
 
 impl SharedToPersonalThumbnailMaterializationRequest {
     /// Creates an owned shared-to-personal materialization request.
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "request constructors stay non-const so validation can be added later"
+    )]
     #[must_use]
-    pub const fn new(
+    pub fn new(
         personal_root: PersonalCacheRoot,
         shared_context: SharedRepositoryContext,
         original_facts: SharedOriginalFacts,
@@ -1888,8 +1921,12 @@ pub struct SharedThumbnailInspectionRequest {
 
 impl SharedThumbnailInspectionRequest {
     /// Creates an owned shared-repository inspection request.
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "request constructors stay non-const so validation can be added later"
+    )]
     #[must_use]
-    pub const fn new(
+    pub fn new(
         context: SharedRepositoryContext,
         sizes: Vec<ThumbnailSize>,
         original: SharedOriginalMetadata,

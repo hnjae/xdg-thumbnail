@@ -7,6 +7,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use percent_encoding::{AsciiSet, percent_decode, percent_encode};
+
 use crate::{Result, ThumbnailError};
 
 /// A canonical absolute URI identity for entries in the personal thumbnail cache.
@@ -380,62 +382,17 @@ const fn validate_percent_escapes(input: &[u8]) -> Result<()> {
 
 fn percent_decode_bytes(input: &[u8]) -> Result<Vec<u8>> {
     validate_percent_escapes(input)?;
-    let mut output = Vec::with_capacity(input.len());
-    let mut i = 0;
-    while let Some(&byte) = input.get(i) {
-        if byte == b'%' {
-            let high = input
-                .get(i + 1)
-                .copied()
-                .and_then(hex_value)
-                .ok_or_else(|| {
-                    ThumbnailError::invalid_uri("URI contains an invalid percent escape")
-                })?;
-            let low = input
-                .get(i + 2)
-                .copied()
-                .and_then(hex_value)
-                .ok_or_else(|| {
-                    ThumbnailError::invalid_uri("URI contains an invalid percent escape")
-                })?;
-            output.push(high << 4 | low);
-            i += 3;
-        } else {
-            output.push(byte);
-            i += 1;
-        }
-    }
-    Ok(output)
+    Ok(percent_decode(input).collect())
 }
 
-const fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn hex_digit(value: u8) -> char {
-    match value {
-        0..=9 => char::from(b'0' + value),
-        _ => char::from(b'A' + value - 10),
-    }
-}
-
+/// Percent-encodes URI path bytes, leaving the RFC 3986 `pchar` bytes literal.
 fn encode_uri_path_bytes(bytes: &[u8], allow_slash: bool) -> String {
-    let mut encoded = String::with_capacity(bytes.len());
-    for &byte in bytes {
-        if is_safe_path_byte(byte, allow_slash) {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push('%');
-            encoded.push(hex_digit(byte >> 4));
-            encoded.push(hex_digit(byte & 0x0f));
-        }
-    }
-    encoded
+    let set = if allow_slash {
+        PATH_ENCODE_SET
+    } else {
+        SEGMENT_ENCODE_SET
+    };
+    percent_encode(bytes, set).to_string()
 }
 
 const fn is_safe_path_byte(byte: u8, allow_slash: bool) -> bool {
@@ -461,3 +418,21 @@ const fn is_safe_path_byte(byte: u8, allow_slash: bool) -> bool {
                 | b'@'
         )
 }
+
+/// Builds the percent-encode set for one URI path context at compile time.
+const fn encode_set(allow_slash: bool) -> AsciiSet {
+    let mut set = AsciiSet::EMPTY;
+    let mut byte = 0u8;
+    while byte < 0x80 {
+        if !is_safe_path_byte(byte, allow_slash) {
+            set = set.add(byte);
+        }
+        byte += 1;
+    }
+    set
+}
+
+/// ASCII bytes that must be percent-encoded in a personal URI path.
+const PATH_ENCODE_SET: &AsciiSet = &encode_set(true);
+/// ASCII bytes that must be percent-encoded in a shared URI filename segment.
+const SEGMENT_ENCODE_SET: &AsciiSet = &encode_set(false);

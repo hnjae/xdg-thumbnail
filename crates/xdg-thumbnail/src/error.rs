@@ -95,6 +95,18 @@ pub enum RenderedThumbnailProblem {
     InternalInvariant,
 }
 
+impl std::fmt::Display for RenderedThumbnailProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::AnimatedInput => "animated PNG input is unsupported",
+            Self::UnsupportedFormat => "input encoding cannot be represented in a thumbnail",
+            Self::ResourceLimit => "image exceeds a resource or addressable-size limit",
+            Self::InvalidInput => "caller-supplied image description is invalid",
+            Self::InternalInvariant => "validated pipeline data could not be processed",
+        })
+    }
+}
+
 fn io_location(operation: IoOperation, path: Option<&Path>) -> String {
     path.map_or_else(
         || operation.description().to_owned(),
@@ -110,12 +122,28 @@ pub enum CacheRootProblem {
     NotAbsolute,
 }
 
+impl std::fmt::Display for CacheRootProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotAbsolute => "path is not absolute",
+        })
+    }
+}
+
 /// Problem found in an explicitly supplied cache entry path.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum CachePathProblem {
     /// The supplied cache entry path has no parent directory.
     MissingParentDirectory,
+}
+
+impl std::fmt::Display for CachePathProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::MissingParentDirectory => "path has no parent directory",
+        })
+    }
 }
 
 /// Privacy or type problem found in an existing personal-cache directory.
@@ -130,6 +158,17 @@ pub enum CacheDirectoryProblem {
     WrongOwner,
     /// The directory grants group or other access.
     GroupOrOtherAccessible,
+}
+
+impl std::fmt::Display for CacheDirectoryProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Symlink => "directory is a symlink",
+            Self::NotDirectory => "path is not a directory",
+            Self::WrongOwner => "directory is not owned by the current user",
+            Self::GroupOrOtherAccessible => "directory grants group or other access",
+        })
+    }
 }
 
 /// Errors returned by thumbnail cache identity and filesystem operations.
@@ -162,7 +201,7 @@ pub enum ThumbnailError {
         reason: &'static str,
     },
     /// An explicitly supplied cache root path is invalid.
-    #[error("invalid cache root {path:?}: {problem:?}")]
+    #[error("invalid cache root {path:?}: {problem}")]
     #[non_exhaustive]
     InvalidCacheRoot {
         /// Invalid cache root path.
@@ -171,7 +210,7 @@ pub enum ThumbnailError {
         problem: CacheRootProblem,
     },
     /// An explicitly computed cache entry path is invalid.
-    #[error("invalid cache path {path:?}: {problem:?}")]
+    #[error("invalid cache path {path:?}: {problem}")]
     #[non_exhaustive]
     InvalidCachePath {
         /// Invalid cache entry path.
@@ -180,7 +219,7 @@ pub enum ThumbnailError {
         problem: CachePathProblem,
     },
     /// An existing cache directory violates thumbnail cache privacy requirements.
-    #[error("insecure cache directory {path:?}: {problem:?}")]
+    #[error("insecure cache directory {path:?}: {problem}")]
     #[non_exhaustive]
     InsecureCacheDirectory {
         /// Existing directory path.
