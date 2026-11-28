@@ -657,7 +657,7 @@ fn ensure_parsed_png_resource_limits(
     Ok(())
 }
 
-fn parse_thumbnail_for_validation(
+pub(crate) fn parse_thumbnail_for_validation(
     bytes: &[u8],
 ) -> std::result::Result<ParsedThumbnailPng, CacheEntryProblem> {
     match ParsedThumbnailPng::parse(bytes) {
@@ -666,6 +666,21 @@ fn parse_thumbnail_for_validation(
             Err(CacheEntryProblem::ResourceLimitExceeded)
         }
         Err(_) => Err(CacheEntryProblem::InvalidPngStructure),
+    }
+}
+
+pub(crate) fn validate_parsed_personal_thumbnail(
+    parsed: &ParsedThumbnailPng,
+    original: &PersonalOriginalIdentity,
+    size: ThumbnailSize,
+) -> PersonalValidationOutcome {
+    let mut problems = parsed.conformance_problems(size);
+    compare_personal_metadata(&mut problems, parsed.metadata(), original);
+
+    if problems.is_empty() {
+        PersonalValidationOutcome::FullyVerified
+    } else {
+        PersonalValidationOutcome::Invalid(problems)
     }
 }
 
@@ -684,20 +699,9 @@ pub(crate) fn validate_personal_thumbnail_identity(
     original: &PersonalOriginalIdentity,
     size: ThumbnailSize,
 ) -> PersonalValidationOutcome {
-    let parsed = match parse_thumbnail_for_validation(bytes) {
-        Ok(parsed) => parsed,
-        Err(problem) => {
-            return PersonalValidationOutcome::Invalid(vec![problem]);
-        }
-    };
-
-    let mut problems = parsed.conformance_problems(size);
-    compare_personal_metadata(&mut problems, parsed.metadata(), original);
-
-    if problems.is_empty() {
-        PersonalValidationOutcome::FullyVerified
-    } else {
-        PersonalValidationOutcome::Invalid(problems)
+    match parse_thumbnail_for_validation(bytes) {
+        Ok(parsed) => validate_parsed_personal_thumbnail(&parsed, original, size),
+        Err(problem) => PersonalValidationOutcome::Invalid(vec![problem]),
     }
 }
 
@@ -744,13 +748,18 @@ pub fn validate_shared_thumbnail(
     original: SharedOriginalMetadata,
     size: ThumbnailSize,
 ) -> SharedValidationOutcome {
-    let parsed = match parse_thumbnail_for_validation(bytes) {
-        Ok(parsed) => parsed,
-        Err(problem) => {
-            return SharedValidationOutcome::Invalid(vec![problem]);
-        }
-    };
+    match parse_thumbnail_for_validation(bytes) {
+        Ok(parsed) => validate_parsed_shared_thumbnail(&parsed, context, original, size),
+        Err(problem) => SharedValidationOutcome::Invalid(vec![problem]),
+    }
+}
 
+pub(crate) fn validate_parsed_shared_thumbnail(
+    parsed: &ParsedThumbnailPng,
+    context: &SharedRepositoryContext,
+    original: SharedOriginalMetadata,
+    size: ThumbnailSize,
+) -> SharedValidationOutcome {
     let mut problems = parsed.conformance_problems(size);
     let mut incomplete = false;
     let metadata = parsed.metadata();

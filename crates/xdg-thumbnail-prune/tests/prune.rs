@@ -113,6 +113,52 @@ fn deletes_missing_local_originals_with_jsonl_report_when_requested() {
 }
 
 #[test]
+fn deletes_remote_thumbnails_older_than_threshold_on_modified_time() {
+    let fixture = Fixture::new();
+    let thumbnail = fixture.install_for_remote_original("http://example.test/a.jpg");
+    age_thumbnail(&thumbnail, 1);
+
+    Command::cargo_bin("xdg-thumbnail-prune")
+        .unwrap()
+        .env("XDG_CACHE_HOME", fixture.cache_home.path())
+        .env("HOME", fixture.home.path())
+        .args([
+            "--delete",
+            "--age-basis",
+            "modification-time",
+            "--format",
+            "jsonl",
+        ])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("\"classification\":\"remote\""))
+        .stdout(predicates::str::contains(
+            "\"reason\":\"remote-older-than-threshold\"",
+        ));
+
+    assert!(!thumbnail.exists());
+}
+
+#[test]
+fn classifies_uri_schemes_case_insensitively() {
+    let fixture = Fixture::new();
+    let thumbnail = fixture.install_for_remote_original("HTTP://example.test/a.jpg");
+    age_thumbnail(&thumbnail, 1);
+
+    Command::cargo_bin("xdg-thumbnail-prune")
+        .unwrap()
+        .env("XDG_CACHE_HOME", fixture.cache_home.path())
+        .env("HOME", fixture.home.path())
+        .args(["--age-basis", "modification-time", "--format", "jsonl"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("\"classification\":\"remote\""))
+        .stdout(predicates::str::contains("\"decision\":\"delete\""));
+
+    assert!(thumbnail.exists());
+}
+
+#[test]
 fn rejects_durations_that_are_not_ascii_integer_and_unit() {
     Command::cargo_bin("xdg-thumbnail-prune")
         .unwrap()
@@ -427,6 +473,29 @@ impl Fixture {
         )
     }
 
+    fn install_for_remote_original(&self, uri_text: &str) -> std::path::PathBuf {
+        let root = PersonalCacheRoot::new(self.cache_home.path().join("thumbnails")).unwrap();
+        let original = ReadablePersonalOriginalIdentity::assume_readable(
+            PersonalOriginalIdentity::new(
+                PersonalOriginalUri::from_non_file_uri(uri_text).unwrap(),
+                UnixMtimeSeconds::new(42),
+            )
+            .with_original_byte_size(12)
+            .with_mime_type("image/jpeg")
+            .unwrap(),
+        );
+        root.install_thumbnail_returning_png_bytes(
+            &original,
+            ThumbnailSize::Normal,
+            &rendered_png(),
+        )
+        .unwrap();
+        root.cache_entry_path(
+            original.identity().uri(),
+            &CacheNamespace::Size(ThumbnailSize::Normal),
+        )
+    }
+
     fn install_for_directory_original(&self) -> (std::path::PathBuf, std::path::PathBuf) {
         let directory = self.home.path().join("album.png");
         std::fs::create_dir(&directory).unwrap();
@@ -591,6 +660,15 @@ impl Fixture {
         std::fs::write(&path, png_with_metadata(2, 1, &original)).unwrap();
         path
     }
+}
+
+fn age_thumbnail(path: &std::path::Path, modified_seconds: u64) {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_times(
+        std::fs::FileTimes::new()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified_seconds)),
+    )
+    .unwrap();
 }
 
 fn rendered_png() -> Vec<u8> {

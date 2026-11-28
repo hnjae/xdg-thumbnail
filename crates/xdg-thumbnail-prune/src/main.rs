@@ -715,6 +715,39 @@ struct Classifier {
     removable_prefixes: Vec<PathBuf>,
 }
 
+/// URI schemes whose originals cannot be checked locally and age out by policy.
+const REMOTE_SCHEMES: [&str; 6] = ["http", "https", "ftp", "sftp", "smb", "dav"];
+/// KIO-style virtual or archive schemes that have no local original path.
+const VIRTUAL_SCHEMES: [&str; 27] = [
+    "zip",
+    "tar",
+    "trash",
+    "recent",
+    "recentlyused",
+    "mtp",
+    "krarc",
+    "sevenz",
+    "rar",
+    "gdrive",
+    "timeline",
+    "tags",
+    "applications",
+    "desktop",
+    "programs",
+    "fonts",
+    "remote",
+    "network",
+    "bluetooth",
+    "camera",
+    "audiocd",
+    "obexftp",
+    "thumbnail",
+    "activities",
+    "filenamesearch",
+    "baloosearch",
+    "zeroconf",
+];
+
 impl Classifier {
     fn new(cli: &Cli) -> Self {
         let mut removable_prefixes = cli.removable_prefix.clone();
@@ -736,29 +769,31 @@ impl Classifier {
             .as_str()
             .split_once(':')
             .map_or("", |(scheme, _)| scheme);
-        match scheme {
-            "file" => {
-                let Some(path) = uri.to_local_path() else {
-                    return UriClass::Unknown;
-                };
-                if self
-                    .removable_prefixes
-                    .iter()
-                    .any(|prefix| path.starts_with(prefix))
-                {
-                    UriClass::LocalRemovableOrPortal
-                } else {
-                    UriClass::LocalStableFile
-                }
+        if scheme.eq_ignore_ascii_case("file") {
+            let Some(path) = uri.to_local_path() else {
+                return UriClass::Unknown;
+            };
+            if self
+                .removable_prefixes
+                .iter()
+                .any(|prefix| path.starts_with(prefix))
+            {
+                UriClass::LocalRemovableOrPortal
+            } else {
+                UriClass::LocalStableFile
             }
-            "http" | "https" | "ftp" | "sftp" | "smb" | "dav" => UriClass::Remote,
-            "zip" | "tar" | "trash" | "recent" | "recentlyused" | "mtp" | "krarc" | "sevenz"
-            | "rar" | "gdrive" | "timeline" | "tags" | "applications" | "desktop" | "programs"
-            | "fonts" | "remote" | "network" | "bluetooth" | "camera" | "audiocd" | "obexftp"
-            | "thumbnail" | "activities" | "filenamesearch" | "baloosearch" | "zeroconf" => {
-                UriClass::ArchiveOrVirtual
-            }
-            _ => UriClass::Unknown,
+        } else if REMOTE_SCHEMES
+            .iter()
+            .any(|candidate| scheme.eq_ignore_ascii_case(candidate))
+        {
+            UriClass::Remote
+        } else if VIRTUAL_SCHEMES
+            .iter()
+            .any(|candidate| scheme.eq_ignore_ascii_case(candidate))
+        {
+            UriClass::ArchiveOrVirtual
+        } else {
+            UriClass::Unknown
         }
     }
 }

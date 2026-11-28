@@ -17,14 +17,14 @@ use crate::png::MAX_RENDERED_DECODE_BYTES;
 use crate::{
     AccessTimePreservation, CacheDirectoryProblem, CacheEntryHandle, CacheEntryProblem,
     CacheNamespace, CachePathProblem, CacheRootProblem, FailureNamespace, IoOperation,
-    OwnedRawThumbnailImage, ParsedThumbnailPng, PersonalValidationOutcome, RawThumbnailImage,
+    OwnedRawThumbnailImage, PersonalValidationOutcome, RawThumbnailImage,
     ReadablePersonalOriginalIdentity, Result, SharedRelativeOriginalUri, SharedRepositoryContext,
     SharedValidationOutcome, ThumbnailError, ThumbnailMetadata, ThumbnailSize, ThumbnailTimestamps,
     UnixMtimeSeconds, decode_validated_thumbnail_png_to_rgba8,
     downscaled_validated_thumbnail_png_to_rgba8, encode_rgba_png, metadata_problem,
     normalized_personal_thumbnail_from_cache_png, normalized_personal_thumbnail_png,
-    normalized_personal_thumbnail_raw_png, push_problem, thumbnail_metadata_pairs,
-    validate_personal_thumbnail, validate_shared_thumbnail,
+    normalized_personal_thumbnail_raw_png, parse_thumbnail_for_validation, push_problem,
+    thumbnail_metadata_pairs, validate_parsed_personal_thumbnail, validate_parsed_shared_thumbnail,
 };
 use crate::{PersonalOriginalIdentity, PersonalOriginalUri};
 use crate::{ThumbnailMetadataKey, ThumbnailMetadataProblemKind};
@@ -660,9 +660,13 @@ impl PersonalCacheRoot {
             }
         };
 
-        match validate_personal_thumbnail(&bytes, original, size) {
+        let parsed = match parse_thumbnail_for_validation(&bytes) {
+            Ok(parsed) => parsed,
+            Err(problem) => return Ok(PersonalThumbnailLookup::Invalid(vec![problem])),
+        };
+
+        match validate_parsed_personal_thumbnail(&parsed, original.identity(), size) {
             PersonalValidationOutcome::FullyVerified => {
-                let parsed = ParsedThumbnailPng::parse(&bytes)?;
                 Ok(PersonalThumbnailLookup::Valid(ValidatedPersonalEntry {
                     path,
                     bytes,
@@ -953,9 +957,13 @@ impl SharedRepositoryContext {
             }
         };
 
-        match validate_shared_thumbnail(&bytes, self, original_facts.metadata(), size) {
+        let parsed = match parse_thumbnail_for_validation(&bytes) {
+            Ok(parsed) => parsed,
+            Err(problem) => return Ok(SharedThumbnailLookup::Invalid(vec![problem])),
+        };
+
+        match validate_parsed_shared_thumbnail(&parsed, self, original_facts.metadata(), size) {
             SharedValidationOutcome::FullyVerified => {
-                let parsed = ParsedThumbnailPng::parse(&bytes)?;
                 Ok(SharedThumbnailLookup::FullyVerified(ValidatedSharedEntry {
                     path,
                     bytes,
@@ -963,7 +971,6 @@ impl SharedRepositoryContext {
                 }))
             }
             SharedValidationOutcome::MetadataIncomplete => {
-                let parsed = ParsedThumbnailPng::parse(&bytes)?;
                 if original_facts.metadata_policy()
                     == SharedThumbnailMetadataPolicy::RequireComplete
                 {
@@ -1039,16 +1046,22 @@ impl SharedRepositoryContext {
             });
         };
 
-        let parsed = ParsedThumbnailPng::parse(&bytes).ok();
-        let outcome =
-            shared_cache_entry_outcome(validate_shared_thumbnail(&bytes, self, original, size));
+        let (outcome, metadata) = match parse_thumbnail_for_validation(&bytes) {
+            Ok(parsed) => (
+                shared_cache_entry_outcome(validate_parsed_shared_thumbnail(
+                    &parsed, self, original, size,
+                )),
+                Some(parsed.into_metadata()),
+            ),
+            Err(problem) => (SharedCacheEntryOutcome::Invalid(vec![problem]), None),
+        };
         Some(SharedCacheEntryInspection {
             outcome,
             shared_uri: self.shared_uri().clone(),
             timestamps,
             size,
             path,
-            metadata: parsed.map(ParsedThumbnailPng::into_metadata),
+            metadata,
         })
     }
 }
@@ -2847,7 +2860,8 @@ pub struct MaterializedThumbnailPngBytesParts {
 ///
 /// The returned bytes are the final PNG bytes published to the cache after metadata writing and
 /// normalization. Installation metadata is determined from the supplied original facts; callers
-/// that need to inspect the installed metadata can parse these bytes with [`ParsedThumbnailPng`].
+/// that need to inspect the installed metadata can parse these bytes with
+/// [`ParsedThumbnailPng`](crate::ParsedThumbnailPng).
 #[derive(Debug, Eq, PartialEq)]
 pub struct InstalledThumbnailPngBytes {
     path: PathBuf,

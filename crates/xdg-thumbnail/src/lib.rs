@@ -144,6 +144,7 @@ pub use uri::{PersonalOriginalUri, SharedRelativeOriginalUri};
 pub(crate) use png::{
     decode_validated_thumbnail_png_to_rgba8, downscaled_validated_thumbnail_png_to_rgba8,
     encode_rgba_png, metadata_problem, normalized_personal_thumbnail_from_cache_png,
-    normalized_personal_thumbnail_png, normalized_personal_thumbnail_raw_png, push_problem,
-    thumbnail_metadata_pairs, validate_mime_type,
+    normalized_personal_thumbnail_png, normalized_personal_thumbnail_raw_png,
+    parse_thumbnail_for_validation, push_problem, thumbnail_metadata_pairs, validate_mime_type,
+    validate_parsed_personal_thumbnail, validate_parsed_shared_thumbnail,
 };
