@@ -1,5 +1,5 @@
-// SPDX-FileCopyrightText: 2026 KIM Hyunjae
 // SPDX-License-Identifier: MPL-2.0
+// SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;

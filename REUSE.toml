@@ -17,3 +17,15 @@ path = [
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 KIM Hyunjae"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+[[annotations]]
+path = "crates/xdg-thumbnail/README.md"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 KIM Hyunjae"
+SPDX-License-Identifier = "MPL-2.0"
+
+[[annotations]]
+path = "**/NOTICE.md"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 KIM Hyunjae"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

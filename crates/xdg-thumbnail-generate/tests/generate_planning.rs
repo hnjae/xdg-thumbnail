@@ -1,5 +1,5 @@
-// SPDX-FileCopyrightText: 2026 KIM Hyunjae
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
 use assert_cmd::Command;
 use base64::Engine;

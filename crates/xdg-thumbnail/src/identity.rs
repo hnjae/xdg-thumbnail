@@ -1,5 +1,5 @@
-// SPDX-FileCopyrightText: 2026 KIM Hyunjae
 // SPDX-License-Identifier: MPL-2.0
+// SPDX-FileCopyrightText: 2026 KIM Hyunjae
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
