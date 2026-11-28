@@ -5,6 +5,7 @@ use base64::Engine;
 use clap::{CommandFactory, Parser, ValueEnum};
 use serde::Serialize;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -15,9 +16,6 @@ use xdg_thumbnail::{
     ThumbnailError, ThumbnailMetadataProblemKind, ThumbnailSize, validate_personal_failure_entry,
     validate_personal_thumbnail,
 };
-
-#[cfg(unix)]
-use std::os::unix::ffi::OsStrExt;
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
@@ -365,7 +363,7 @@ fn evaluate_entry(
 ) -> EntryRecord {
     summary.scanned += 1;
     let thumbnail_path_display = entry.path().display().to_string();
-    let thumbnail_path_bytes_b64 = path_bytes_b64(entry.path());
+    let thumbnail_path_bytes_b64 = Some(path_bytes_b64(entry.path()));
     let namespace = entry.namespace().to_string();
     let access_time_preservation =
         access_preservation_name(entry.timestamps().access_time_preserved_during_inspection());
@@ -816,18 +814,8 @@ fn system_time_seconds(time: SystemTime) -> Option<i64> {
         .and_then(|duration| i64::try_from(duration.as_secs()).ok())
 }
 
-#[cfg(unix)]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the non-unix implementation returns `None`"
-)]
-fn path_bytes_b64(path: &Path) -> Option<String> {
-    Some(base64::engine::general_purpose::STANDARD_NO_PAD.encode(path.as_os_str().as_bytes()))
-}
-
-#[cfg(not(unix))]
-fn path_bytes_b64(_path: &Path) -> Option<String> {
-    None
+fn path_bytes_b64(path: &Path) -> String {
+    base64::engine::general_purpose::STANDARD_NO_PAD.encode(path.as_os_str().as_bytes())
 }
 
 fn parse_duration(input: &str) -> Result<Duration, String> {

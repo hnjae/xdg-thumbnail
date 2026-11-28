@@ -2,7 +2,7 @@
 
 This directory contains project-level documentation for the `xdg-thumbnail` workspace.
 
-Initial implementation scope is Unix-like XDG desktop environments. Cache inspection and pruning APIs may support any platform with compatible filesystem semantics, but the default `xdg-thumbnail-generate` command is Linux-specific because its default `--sandbox required` mode requires `bubblewrap` and never falls back to unsandboxed thumbnailer execution unless the user explicitly passes `--sandbox off`.
+Initial implementation scope is Unix-like XDG desktop environments. Every workspace crate fails to compile on other targets because thumbnail identity, cache permissions, and cache paths depend on Unix path bytes and metadata; the default `xdg-thumbnail-generate` command additionally requires Linux because its default `--sandbox required` mode requires `bubblewrap` and never falls back to unsandboxed thumbnailer execution unless the user explicitly passes `--sandbox off`.
 
 - `architecture/`: internal design, crate boundaries, data flow, and implementation constraints.
 - `research/`: dated investigation notes for upstream behavior, references, and implementation decisions.

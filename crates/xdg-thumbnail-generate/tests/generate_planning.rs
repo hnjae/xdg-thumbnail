@@ -8,6 +8,7 @@
 
 use assert_cmd::Command;
 use base64::Engine;
+use predicates::prelude::PredicateBooleanExt;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -83,6 +84,30 @@ fn dry_run_reports_selected_thumbnailer_and_target_cache_path() {
             .unwrap()
             .contains("/thumbnails/normal/")
     );
+}
+
+#[test]
+fn verbose_human_output_reports_the_selected_command() {
+    let fixture = Fixture::new();
+    let input = fixture.write_png_input("photo.png");
+    fixture.write_thumbnailer("test.thumbnailer", "true %i %o %s", "image/png;");
+
+    fixture
+        .command([
+            "--dry-run",
+            "--sandbox",
+            "off",
+            "--verbose",
+            input.to_str().unwrap(),
+        ])
+        .code(0)
+        .stdout(predicates::str::contains("command=true %i %o %s"))
+        .stdout(predicates::str::contains("sandbox-eligibility=eligible"));
+
+    fixture
+        .command(["--dry-run", "--sandbox", "off", input.to_str().unwrap()])
+        .code(0)
+        .stdout(predicates::str::contains("command=").not());
 }
 
 #[test]

@@ -5,6 +5,8 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
 use std::time::{Duration, Instant};
@@ -16,11 +18,6 @@ use xdg_thumbnail::{
     CacheNamespace, IoOperation, PersonalCacheRoot, PersonalOriginalUri, PersonalThumbnailLookup,
     ReadablePersonalOriginalIdentity, RenderedThumbnailProblem, ThumbnailError, ThumbnailSize,
 };
-
-#[cfg(unix)]
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 
 #[derive(Parser, Debug)]
 #[command(version, about)]
@@ -125,6 +122,7 @@ struct EntryRecord {
     thumbnailer_uri: Option<String>,
     mime_type: Option<String>,
     thumbnailer: Option<String>,
+    thumbnailer_exec: Option<String>,
     sandbox_mode: &'static str,
     sandbox_applied: bool,
     sandbox_eligibility: &'static str,
@@ -270,7 +268,7 @@ fn run(cli: &Cli) -> std::result::Result<u8, String> {
     };
 
     match cli.format {
-        FormatArg::Human => write_human(&records, &warnings, &summary, exit_code),
+        FormatArg::Human => write_human(&records, &warnings, &summary, exit_code, cli.verbose),
         FormatArg::Jsonl => write_jsonl(&records, &warnings, &summary, exit_code),
     }
 
@@ -298,7 +296,9 @@ fn plan_one(
         return record;
     }
 
-    let original = match readable_original_for_path(path, None) {
+    let mime_type = detect_mime_type(context.mime_db, path);
+    record.mime_type.clone_from(&mime_type);
+    let original = match readable_original_for_path(path, mime_type.as_deref()) {
         Ok(original) => original,
         Err(error) => {
             let reason = original_error_reason(&error);
@@ -315,14 +315,7 @@ fn plan_one(
     record.uri = Some(original.identity().uri().as_str().to_owned());
     let cache_path = root.cache_entry_path(original.identity().uri(), &CacheNamespace::Size(size));
     record.cache_path_display = Some(cache_path.display().to_string());
-    record.cache_path_bytes_b64 = path_bytes_b64(&cache_path);
-
-    let mime_type = detect_mime_type(context.mime_db, path);
-    record.mime_type.clone_from(&mime_type);
-    let original = mime_type
-        .as_deref()
-        .and_then(|mime_type| readable_original_for_path(path, Some(mime_type)).ok())
-        .unwrap_or(original);
+    record.cache_path_bytes_b64 = Some(path_bytes_b64(&cache_path));
 
     if !cli.force {
         match root.lookup_thumbnail_path(&original, size) {
@@ -374,12 +367,13 @@ fn plan_one(
         return record;
     };
     record.thumbnailer = Some(thumbnailer.filename.clone());
+    record.thumbnailer_exec.clone_from(&thumbnailer.exec);
     for invalid in matching_invalid {
         warnings.push(WarningRecord {
             schema_version: 0,
             event: "warning",
             input_path_display: Some(path.display().to_string()),
-            input_path_bytes_b64: path_bytes_b64(path),
+            input_path_bytes_b64: Some(path_bytes_b64(path)),
             mime_type: Some(mime_type.clone()),
             thumbnailer: invalid.filename.clone(),
             reason: "thumbnailer-entry-invalid",
@@ -492,11 +486,12 @@ fn base_record(cli: &Cli, path: &Path, size: ThumbnailSize) -> EntryRecord {
         schema_version: 0,
         event: "entry",
         input_path_display: path.display().to_string(),
-        input_path_bytes_b64: path_bytes_b64(path),
+        input_path_bytes_b64: Some(path_bytes_b64(path)),
         uri: None,
         thumbnailer_uri: None,
         mime_type: None,
         thumbnailer: None,
+        thumbnailer_exec: None,
         sandbox_mode: sandbox_name(cli.sandbox),
         sandbox_applied: false,
         sandbox_eligibility: "eligible",
@@ -515,6 +510,7 @@ fn write_human(
     warnings: &[WarningRecord],
     summary: &Summary,
     exit_code: u8,
+    verbose: bool,
 ) {
     for record in records {
         println!(
@@ -534,6 +530,14 @@ fn write_human(
         );
         if let Some(error) = &record.error {
             println!("error kind={} message={}", error.kind, error.message);
+        }
+        if let Some(exec) = record.thumbnailer_exec.as_deref() {
+            if verbose {
+                println!(
+                    "detail input={} command={exec} sandbox-eligibility={}",
+                    record.input_path_display, record.sandbox_eligibility
+                );
+            }
         }
     }
     for warning in warnings {
@@ -645,7 +649,6 @@ fn is_recursive_input(root: &PersonalCacheRoot, path: &Path) -> bool {
         )
 }
 
-#[cfg(unix)]
 fn readable_original_for_path(
     path: &Path,
     mime_type: Option<&str>,
@@ -656,14 +659,6 @@ fn readable_original_for_path(
             ReadablePersonalOriginalIdentity::from_local_path_with_mime_type(path, mime_type)
         },
     )
-}
-
-#[cfg(not(unix))]
-fn readable_original_for_path(
-    _path: &Path,
-    _mime_type: Option<&str>,
-) -> xdg_thumbnail::Result<ReadablePersonalOriginalIdentity> {
-    unreachable!("xdg-thumbnail rejects non-Unix targets at compile time")
 }
 
 fn detect_mime_type(mime_db: &xdg_mime::SharedMimeInfo, path: &Path) -> Option<String> {
@@ -1029,6 +1024,7 @@ fn execute_thumbnailer(
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(error) => {
                 drop(child.kill());
+                drop(child.wait());
                 return Err(ExecutionError::with_sandbox(
                     "thumbnailer-exit",
                     error.to_string(),
@@ -1396,17 +1392,6 @@ fn expand_field_codes(
     output_path: &Path,
     size: ThumbnailSize,
 ) -> Result<OsString, ExecutionError> {
-    expand_field_codes_platform(word, input_path, input_uri, output_path, size)
-}
-
-#[cfg(unix)]
-fn expand_field_codes_platform(
-    word: &str,
-    input_path: &Path,
-    input_uri: &str,
-    output_path: &Path,
-    size: ThumbnailSize,
-) -> Result<OsString, ExecutionError> {
     let mut output = Vec::new();
     let bytes = word.as_bytes();
     let mut index = 0;
@@ -1439,44 +1424,6 @@ fn expand_field_codes_platform(
         index += 1;
     }
     Ok(OsString::from_vec(output))
-}
-
-#[cfg(not(unix))]
-fn expand_field_codes_platform(
-    word: &str,
-    input_path: &Path,
-    input_uri: &str,
-    output_path: &Path,
-    size: ThumbnailSize,
-) -> Result<OsString, ExecutionError> {
-    let mut output = String::new();
-    let mut chars = word.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '%' {
-            output.push(ch);
-            continue;
-        }
-        let Some(code) = chars.next() else {
-            return Err(ExecutionError::new(
-                "thumbnailer-entry-invalid",
-                "dangling percent field code",
-            ));
-        };
-        match code {
-            'i' => output.push_str(&input_path.display().to_string()),
-            'u' => output.push_str(input_uri),
-            'o' => output.push_str(&output_path.display().to_string()),
-            's' => output.push_str(&size.max_dimension().to_string()),
-            '%' => output.push('%'),
-            _ => {
-                return Err(ExecutionError::new(
-                    "thumbnailer-entry-invalid",
-                    format!("unknown thumbnailer field code %{code}"),
-                ));
-            }
-        }
-    }
-    Ok(OsString::from(output))
 }
 
 fn valid_data_home() -> Option<PathBuf> {
@@ -1520,15 +1467,9 @@ fn resolve_executable(value: &str) -> Option<PathBuf> {
     None
 }
 
-#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     path.metadata()
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
 }
 
 const fn sandbox_name(value: SandboxArg) -> &'static str {
@@ -1538,18 +1479,8 @@ const fn sandbox_name(value: SandboxArg) -> &'static str {
     }
 }
 
-#[cfg(unix)]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the non-unix implementation returns `None`"
-)]
-fn path_bytes_b64(path: &Path) -> Option<String> {
-    Some(base64::engine::general_purpose::STANDARD_NO_PAD.encode(path.as_os_str().as_bytes()))
-}
-
-#[cfg(not(unix))]
-fn path_bytes_b64(_path: &Path) -> Option<String> {
-    None
+fn path_bytes_b64(path: &Path) -> String {
+    base64::engine::general_purpose::STANDARD_NO_PAD.encode(path.as_os_str().as_bytes())
 }
 
 fn parse_duration(input: &str) -> Result<Duration, String> {
