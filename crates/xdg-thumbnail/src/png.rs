@@ -648,8 +648,7 @@ fn ensure_parsed_png_resource_limits(
     height: u32,
     output_buffer_size: usize,
 ) -> Result<()> {
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels > MAX_RENDERED_PIXELS || output_buffer_size > MAX_RENDERED_DECODE_BYTES {
+    if png_exceeds_decode_limits(width, height, output_buffer_size) {
         return Err(ThumbnailError::resource_limit_exceeded(
             "PNG decode resource limit exceeded",
         ));
@@ -1052,14 +1051,18 @@ fn ensure_rendered_resource_limits(
     height: u32,
     output_buffer_size: usize,
 ) -> Result<()> {
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels > MAX_RENDERED_PIXELS || output_buffer_size > MAX_RENDERED_DECODE_BYTES {
+    if png_exceeds_decode_limits(width, height, output_buffer_size) {
         return Err(ThumbnailError::unsupported_rendered_thumbnail(
             RenderedThumbnailProblem::ResourceLimit,
             "rendered PNG resource limit exceeded",
         ));
     }
     Ok(())
+}
+
+fn png_exceeds_decode_limits(width: u32, height: u32, output_buffer_size: usize) -> bool {
+    u64::from(width) * u64::from(height) > MAX_RENDERED_PIXELS
+        || output_buffer_size > MAX_RENDERED_DECODE_BYTES
 }
 
 fn validate_raw_thumbnail_image(

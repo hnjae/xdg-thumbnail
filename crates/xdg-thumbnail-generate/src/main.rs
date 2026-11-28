@@ -135,6 +135,47 @@ struct Summary {
 
 const SANDBOX_HELP: &str = "Sandbox mode. The default requires Linux bubblewrap support and never falls back to unsandboxed execution; use --sandbox off only if you intentionally trust the selected thumbnailer.";
 const SANDBOX_REQUIREMENT: &str = "default sandbox mode requires Linux bubblewrap support and never falls back to unsandboxed execution; use --sandbox off only if you intentionally trust the selected thumbnailer";
+/// Directory the sandbox creates to hold the bound host input.
+const SANDBOX_RUN_DIR: &str = "/run/xdg-thumbnail";
+/// Input path a sandboxed thumbnailer receives for `%i`.
+const SANDBOX_INPUT_PATH: &str = "/run/xdg-thumbnail/input";
+/// Directory the sandbox binds the host output directory into.
+const SANDBOX_OUTPUT_DIR: &str = "/tmp";
+/// Output path a sandboxed thumbnailer receives for `%o`.
+const SANDBOX_OUTPUT_PATH: &str = "/tmp/thumbnail.png";
+
+/// Paths a thumbnailer sees, plus the host path this process reads its output from.
+struct ThumbnailerPaths {
+    input: PathBuf,
+    input_uri: String,
+    output: PathBuf,
+    host_output: PathBuf,
+}
+
+impl ThumbnailerPaths {
+    fn new(
+        sandbox: SandboxArg,
+        input_path: &Path,
+        canonical_uri: &str,
+        host_output: PathBuf,
+    ) -> Self {
+        if sandbox == SandboxArg::Required {
+            Self {
+                input: PathBuf::from(SANDBOX_INPUT_PATH),
+                input_uri: sandbox_uri(canonical_uri),
+                output: PathBuf::from(SANDBOX_OUTPUT_PATH),
+                host_output,
+            }
+        } else {
+            Self {
+                input: input_path.to_owned(),
+                input_uri: canonical_uri.to_owned(),
+                output: host_output.clone(),
+                host_output,
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Thumbnailer {
@@ -478,12 +519,12 @@ fn plan_one(
     ));
     if cli.dry_run {
         let dry_run_output = if cli.sandbox == SandboxArg::Required {
-            PathBuf::from("/tmp/thumbnail.png")
+            PathBuf::from(SANDBOX_OUTPUT_PATH)
         } else {
             std::env::temp_dir().join("xdg-thumbnail-dry-run-output.png")
         };
         let dry_run_input = if cli.sandbox == SandboxArg::Required {
-            Path::new("/run/xdg-thumbnail/input")
+            Path::new(SANDBOX_INPUT_PATH)
         } else {
             path
         };
@@ -982,27 +1023,17 @@ fn execute_thumbnailer(
 ) -> Result<(), ExecutionError> {
     let output_dir = tempfile::tempdir()
         .map_err(|error| ExecutionError::new("thumbnailer-output-missing", error.to_string()))?;
-    let (exec_input_path, exec_input_uri, exec_output_path, host_output_path) =
-        if cli.sandbox == SandboxArg::Required {
-            (
-                PathBuf::from("/run/xdg-thumbnail/input"),
-                thumbnailer_uri(cli.sandbox, original.identity().uri().as_str()),
-                PathBuf::from("/tmp/thumbnail.png"),
-                output_dir.path().join("thumbnail.png"),
-            )
-        } else {
-            (
-                input_path.to_owned(),
-                original.identity().uri().as_str().to_owned(),
-                output_dir.path().join("thumbnail.png"),
-                output_dir.path().join("thumbnail.png"),
-            )
-        };
+    let paths = ThumbnailerPaths::new(
+        cli.sandbox,
+        input_path,
+        original.identity().uri().as_str(),
+        output_dir.path().join("thumbnail.png"),
+    );
     let argv = expand_exec(
         selected_thumbnailer_exec(thumbnailer),
-        &exec_input_path,
-        &exec_input_uri,
-        &exec_output_path,
+        &paths.input,
+        &paths.input_uri,
+        &paths.output,
         size,
     )?;
     let (program, arguments) = argv.split_first().ok_or_else(|| {
@@ -1026,15 +1057,15 @@ fn execute_thumbnailer(
             .arg("--dir")
             .arg("/run")
             .arg("--dir")
-            .arg("/run/xdg-thumbnail")
+            .arg(SANDBOX_RUN_DIR)
             .arg("--ro-bind")
             .arg(input_path)
-            .arg("/run/xdg-thumbnail/input")
+            .arg(SANDBOX_INPUT_PATH)
             .arg("--dir")
-            .arg("/tmp")
+            .arg(SANDBOX_OUTPUT_DIR)
             .arg("--bind")
             .arg(output_dir.path())
-            .arg("/tmp");
+            .arg(SANDBOX_OUTPUT_DIR);
         add_system_binds(&mut command);
         command.arg(program_path).args(arguments);
         command
@@ -1087,7 +1118,7 @@ fn execute_thumbnailer(
             sandbox_applied,
         ));
     }
-    let rendered = std::fs::read(&host_output_path).map_err(|error| {
+    let rendered = std::fs::read(&paths.host_output).map_err(|error| {
         let reason = if error.kind() == std::io::ErrorKind::NotFound {
             "thumbnailer-output-missing"
         } else {
@@ -1410,11 +1441,16 @@ fn add_system_binds(command: &mut ProcessCommand) {
 
 fn thumbnailer_uri(sandbox: SandboxArg, host_uri: &str) -> String {
     if sandbox == SandboxArg::Required {
-        PersonalOriginalUri::from_absolute_path_bytes(b"/run/xdg-thumbnail/input")
-            .map_or_else(|_| host_uri.to_owned(), |uri| uri.as_str().to_owned())
+        sandbox_uri(host_uri)
     } else {
         host_uri.to_owned()
     }
+}
+
+/// Returns the identity a sandboxed thumbnailer sees for `%u`.
+fn sandbox_uri(host_uri: &str) -> String {
+    PersonalOriginalUri::from_absolute_path_bytes(SANDBOX_INPUT_PATH.as_bytes())
+        .map_or_else(|_| host_uri.to_owned(), |uri| uri.as_str().to_owned())
 }
 
 fn expand_exec(
