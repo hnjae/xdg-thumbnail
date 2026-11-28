@@ -14,7 +14,7 @@ use clap::{CommandFactory, Parser, ValueEnum};
 use serde::Serialize;
 use xdg_thumbnail::{
     CacheNamespace, IoOperation, PersonalCacheRoot, PersonalOriginalUri, PersonalThumbnailLookup,
-    ReadablePersonalOriginalIdentity, ThumbnailError, ThumbnailSize,
+    ReadablePersonalOriginalIdentity, RenderedThumbnailProblem, ThumbnailError, ThumbnailSize,
 };
 
 #[cfg(unix)]
@@ -692,15 +692,13 @@ const fn original_error_reason(error: &ThumbnailError) -> &'static str {
     }
 }
 
-fn installation_error_reason(error: &ThumbnailError) -> &'static str {
+const fn installation_error_reason(error: &ThumbnailError) -> &'static str {
     match error {
-        ThumbnailError::UnsupportedRenderedThumbnail { reason, .. } => {
-            if reason.contains("unsupported") || reason.contains("animated") {
-                "output-unsupported-png"
-            } else {
-                "output-normalization-failed"
-            }
-        }
+        ThumbnailError::UnsupportedRenderedThumbnail { problem, .. } => match problem {
+            RenderedThumbnailProblem::AnimatedInput
+            | RenderedThumbnailProblem::UnsupportedFormat => "output-unsupported-png",
+            _ => "output-normalization-failed",
+        },
         ThumbnailError::Png { .. } => "output-normalization-failed",
         ThumbnailError::InvalidMetadata { .. } => "metadata-write-failed",
         ThumbnailError::InsecureCacheDirectory { .. }

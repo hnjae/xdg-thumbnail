@@ -6,9 +6,9 @@ use std::io::Cursor;
 
 use crate::uri::validate_absolute_uri_identity;
 use crate::{
-    PersonalOriginalIdentity, ReadablePersonalOriginalIdentity, Result, SharedOriginalMetadata,
-    SharedRelativeOriginalUri, SharedRepositoryContext, ThumbnailError, ThumbnailSize,
-    UnixMtimeSeconds,
+    PersonalOriginalIdentity, ReadablePersonalOriginalIdentity, RenderedThumbnailProblem, Result,
+    SharedOriginalMetadata, SharedRelativeOriginalUri, SharedRepositoryContext, ThumbnailError,
+    ThumbnailSize, UnixMtimeSeconds,
 };
 
 const MAX_RENDERED_PIXELS: u64 = 16_777_216;
@@ -53,11 +53,13 @@ impl RawImageDimensions {
     pub fn new(width: u32, height: u32) -> Result<Self> {
         if width == 0 || height == 0 {
             return Err(ThumbnailError::unsupported_rendered_thumbnail(
+                RenderedThumbnailProblem::InvalidInput,
                 "raw thumbnail dimensions must be non-zero",
             ));
         }
         if u64::from(width) * u64::from(height) > MAX_RENDERED_PIXELS {
             return Err(ThumbnailError::unsupported_rendered_thumbnail(
+                RenderedThumbnailProblem::ResourceLimit,
                 "raw thumbnail resource limit exceeded",
             ));
         }
@@ -973,24 +975,42 @@ fn normalized_personal_thumbnail_rgba_png(
     match validate_personal_thumbnail_identity(&png, original, size) {
         PersonalValidationOutcome::FullyVerified => Ok(png),
         PersonalValidationOutcome::Invalid(problems) => {
+            let (problem, reason) = rendered_validation_failure(problems.as_slice());
             Err(ThumbnailError::unsupported_rendered_thumbnail(
-                rendered_validation_error(problems.as_slice()),
+                problem, reason,
             ))
         }
     }
 }
 
-fn rendered_validation_error(problems: &[CacheEntryProblem]) -> &'static str {
+fn rendered_validation_failure(
+    problems: &[CacheEntryProblem],
+) -> (RenderedThumbnailProblem, &'static str) {
     if problems.contains(&CacheEntryProblem::ResourceLimitExceeded) {
-        "resource limit exceeded"
+        (
+            RenderedThumbnailProblem::ResourceLimit,
+            "resource limit exceeded",
+        )
     } else if problems.contains(&CacheEntryProblem::DimensionsExceedNamespace) {
-        "dimensions exceed namespace"
+        (
+            RenderedThumbnailProblem::InternalInvariant,
+            "dimensions exceed namespace",
+        )
     } else if problems.contains(&CacheEntryProblem::NonconformingPngFormat) {
-        "nonconforming final PNG"
+        (
+            RenderedThumbnailProblem::InternalInvariant,
+            "nonconforming final PNG",
+        )
     } else if problems.contains(&CacheEntryProblem::InvalidPngStructure) {
-        "invalid final PNG structure"
+        (
+            RenderedThumbnailProblem::InternalInvariant,
+            "invalid final PNG structure",
+        )
     } else {
-        "metadata validation failed"
+        (
+            RenderedThumbnailProblem::InternalInvariant,
+            "metadata validation failed",
+        )
     }
 }
 
@@ -1018,6 +1038,7 @@ fn ensure_rendered_resource_limits(
     let pixels = u64::from(width) * u64::from(height);
     if pixels > MAX_RENDERED_PIXELS || output_buffer_size > MAX_RENDERED_DECODE_BYTES {
         return Err(ThumbnailError::unsupported_rendered_thumbnail(
+            RenderedThumbnailProblem::ResourceLimit,
             "rendered PNG resource limit exceeded",
         ));
     }
@@ -1033,6 +1054,7 @@ fn validate_raw_thumbnail_image(
     let row_bytes = raw_row_bytes(dimensions.width(), format)?;
     if stride < row_bytes {
         return Err(ThumbnailError::unsupported_rendered_thumbnail(
+            RenderedThumbnailProblem::InvalidInput,
             "raw thumbnail stride is too small",
         ));
     }
@@ -1040,6 +1062,7 @@ fn validate_raw_thumbnail_image(
     let required_len = raw_required_buffer_len(dimensions.height(), stride, row_bytes)?;
     if pixels.len() < required_len {
         return Err(ThumbnailError::unsupported_rendered_thumbnail(
+            RenderedThumbnailProblem::InvalidInput,
             "raw thumbnail buffer is too short",
         ));
     }
@@ -1050,11 +1073,15 @@ fn validate_raw_thumbnail_image(
 fn raw_row_bytes(width: u32, format: RawThumbnailPixelFormat) -> Result<usize> {
     usize::try_from(width)
         .map_err(|_error| {
-            ThumbnailError::unsupported_rendered_thumbnail("raw thumbnail width overflows usize")
+            ThumbnailError::unsupported_rendered_thumbnail(
+                RenderedThumbnailProblem::ResourceLimit,
+                "raw thumbnail width overflows usize",
+            )
         })?
         .checked_mul(format.channels())
         .ok_or_else(|| {
             ThumbnailError::unsupported_rendered_thumbnail(
+                RenderedThumbnailProblem::ResourceLimit,
                 "raw thumbnail row length overflows usize",
             )
         })
@@ -1062,13 +1089,17 @@ fn raw_row_bytes(width: u32, format: RawThumbnailPixelFormat) -> Result<usize> {
 
 fn raw_required_buffer_len(height: u32, stride: usize, row_bytes: usize) -> Result<usize> {
     let height = usize::try_from(height).map_err(|_error| {
-        ThumbnailError::unsupported_rendered_thumbnail("raw thumbnail height overflows usize")
+        ThumbnailError::unsupported_rendered_thumbnail(
+            RenderedThumbnailProblem::ResourceLimit,
+            "raw thumbnail height overflows usize",
+        )
     })?;
     stride
         .checked_mul(height.saturating_sub(1))
         .and_then(|bytes_before_last_row| bytes_before_last_row.checked_add(row_bytes))
         .ok_or_else(|| {
             ThumbnailError::unsupported_rendered_thumbnail(
+                RenderedThumbnailProblem::ResourceLimit,
                 "raw thumbnail buffer length overflows usize",
             )
         })
@@ -1077,7 +1108,10 @@ fn raw_required_buffer_len(height: u32, stride: usize, row_bytes: usize) -> Resu
 fn pixel_count_len(width: u32, height: u32) -> Result<usize> {
     let pixels = u64::from(width) * u64::from(height);
     usize::try_from(pixels).map_err(|_error| {
-        ThumbnailError::unsupported_rendered_thumbnail("rendered PNG dimensions are too large")
+        ThumbnailError::unsupported_rendered_thumbnail(
+            RenderedThumbnailProblem::ResourceLimit,
+            "rendered PNG dimensions are too large",
+        )
     })
 }
 
@@ -1085,7 +1119,10 @@ fn rgba_buffer_len(width: u32, height: u32) -> Result<usize> {
     pixel_count_len(width, height)?
         .checked_mul(4)
         .ok_or_else(|| {
-            ThumbnailError::unsupported_rendered_thumbnail("RGBA buffer length overflows usize")
+            ThumbnailError::unsupported_rendered_thumbnail(
+                RenderedThumbnailProblem::ResourceLimit,
+                "RGBA buffer length overflows usize",
+            )
         })
 }
 
@@ -1201,6 +1238,7 @@ fn decode_rendered_png_to_rgba8(bytes: &[u8]) -> Result<RgbaImage> {
     let info = reader.info();
     if info.animation_control.is_some() {
         return Err(ThumbnailError::unsupported_rendered_thumbnail(
+            RenderedThumbnailProblem::AnimatedInput,
             "animated PNG output is unsupported",
         ));
     }
@@ -1219,6 +1257,7 @@ fn decode_rendered_png_to_rgba8(bytes: &[u8]) -> Result<RgbaImage> {
     })?;
     if output.bit_depth != png::BitDepth::Eight {
         return Err(ThumbnailError::unsupported_rendered_thumbnail(
+            RenderedThumbnailProblem::UnsupportedFormat,
             "decoded PNG did not normalize to 8-bit samples",
         ));
     }
@@ -1323,10 +1362,18 @@ fn downscale_to_namespace(image: RgbaImage, size: ThumbnailSize) -> Result<RgbaI
         resize::Pixel::RGBA8P,
         resize::Type::Lanczos3,
     )
-    .map_err(|_error| ThumbnailError::unsupported_rendered_thumbnail("resize setup failed"))?;
-    resizer
-        .resize(&source, &mut dest)
-        .map_err(|_error| ThumbnailError::unsupported_rendered_thumbnail("resize failed"))?;
+    .map_err(|_error| {
+        ThumbnailError::unsupported_rendered_thumbnail(
+            RenderedThumbnailProblem::InternalInvariant,
+            "resize setup failed",
+        )
+    })?;
+    resizer.resize(&source, &mut dest).map_err(|_error| {
+        ThumbnailError::unsupported_rendered_thumbnail(
+            RenderedThumbnailProblem::InternalInvariant,
+            "resize failed",
+        )
+    })?;
     let mut pixels = Vec::with_capacity(dest.len() * 4);
     for pixel in dest {
         pixels.extend_from_slice(&[pixel.r, pixel.g, pixel.b, pixel.a]);
@@ -1361,6 +1408,7 @@ pub(crate) fn encode_rgba_png(
     let expected_len = rgba_buffer_len(width, height)?;
     if pixels.len() != expected_len {
         return Err(ThumbnailError::unsupported_rendered_thumbnail(
+            RenderedThumbnailProblem::InvalidInput,
             "RGBA buffer length does not match dimensions",
         ));
     }
@@ -1405,6 +1453,7 @@ mod tests {
         assert!(matches!(
             error,
             ThumbnailError::UnsupportedRenderedThumbnail {
+                problem: RenderedThumbnailProblem::ResourceLimit,
                 reason: "rendered PNG resource limit exceeded",
                 ..
             }
@@ -1417,6 +1466,7 @@ mod tests {
         assert!(matches!(
             error,
             ThumbnailError::UnsupportedRenderedThumbnail {
+                problem: RenderedThumbnailProblem::ResourceLimit,
                 reason: "RGBA buffer length overflows usize",
                 ..
             }
@@ -1441,6 +1491,7 @@ mod tests {
         assert!(matches!(
             error,
             ThumbnailError::UnsupportedRenderedThumbnail {
+                problem: RenderedThumbnailProblem::AnimatedInput,
                 reason: "animated PNG output is unsupported",
                 ..
             }

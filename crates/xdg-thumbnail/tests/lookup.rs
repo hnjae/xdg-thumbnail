@@ -575,6 +575,28 @@ fn materialize_personal_png_bytes_returns_final_target_bytes() {
     }
 }
 
+#[test]
+fn oversized_cache_entries_are_rejected_before_reading() {
+    let temp = TempDir::new().unwrap();
+    let root = PersonalCacheRoot::new(temp.path().join("thumbnails")).unwrap();
+    let original = original_identity(42);
+    let path = root.cache_entry_path(
+        original.identity().uri(),
+        &CacheNamespace::Size(ThumbnailSize::Normal),
+    );
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Sparse file: the bound is read from metadata, so the test never allocates the bytes.
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(256 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+
+    assert_eq!(
+        root.lookup_thumbnail_png_bytes(&original, ThumbnailSize::Normal)
+            .unwrap(),
+        PersonalThumbnailLookup::Invalid(vec![CacheEntryProblem::ResourceLimitExceeded])
+    );
+}
+
 fn assert_unreadable_lookup<T: std::fmt::Debug>(lookup: PersonalThumbnailLookup<T>) {
     match lookup {
         PersonalThumbnailLookup::Invalid(problems) => {

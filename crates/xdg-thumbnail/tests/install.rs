@@ -14,8 +14,8 @@ use tempfile::TempDir;
 use xdg_thumbnail::{
     CacheDirectoryProblem, CacheNamespace, ParsedThumbnailPng, PersonalCacheRoot,
     PersonalOriginalIdentity, PersonalOriginalUri, RawImageDimensions, RawThumbnailImage,
-    RawThumbnailPixelFormat, ReadablePersonalOriginalIdentity, ThumbnailError,
-    ThumbnailPngBitDepth, ThumbnailPngColorType, ThumbnailSize, UnixMtimeSeconds,
+    RawThumbnailPixelFormat, ReadablePersonalOriginalIdentity, RenderedThumbnailProblem,
+    ThumbnailError, ThumbnailPngBitDepth, ThumbnailPngColorType, ThumbnailSize, UnixMtimeSeconds,
 };
 
 fn dimensions(width: u32, height: u32) -> RawImageDimensions {
@@ -282,6 +282,7 @@ fn raw_image_dimensions_reject_zero_and_oversized_pixels() {
     assert!(matches!(
         RawImageDimensions::new(0, 1).unwrap_err(),
         ThumbnailError::UnsupportedRenderedThumbnail {
+            problem: RenderedThumbnailProblem::InvalidInput,
             reason: "raw thumbnail dimensions must be non-zero",
             ..
         }
@@ -289,6 +290,7 @@ fn raw_image_dimensions_reject_zero_and_oversized_pixels() {
     assert!(matches!(
         RawImageDimensions::new(4097, 4097).unwrap_err(),
         ThumbnailError::UnsupportedRenderedThumbnail {
+            problem: RenderedThumbnailProblem::ResourceLimit,
             reason: "raw thumbnail resource limit exceeded",
             ..
         }
@@ -305,6 +307,7 @@ fn raw_thumbnail_rejects_invalid_stride() {
     assert!(matches!(
         error,
         ThumbnailError::UnsupportedRenderedThumbnail {
+            problem: RenderedThumbnailProblem::InvalidInput,
             reason: "raw thumbnail stride is too small",
             ..
         }
@@ -321,6 +324,7 @@ fn raw_thumbnail_rejects_short_buffer() {
     assert!(matches!(
         error,
         ThumbnailError::UnsupportedRenderedThumbnail {
+            problem: RenderedThumbnailProblem::InvalidInput,
             reason: "raw thumbnail buffer is too short",
             ..
         }

@@ -75,6 +75,26 @@ impl std::fmt::Display for IoOperation {
     }
 }
 
+/// Why a rendered thumbnail input cannot be used.
+///
+/// This is the typed counterpart of the diagnostic reason in
+/// [`ThumbnailError::UnsupportedRenderedThumbnail`]. Callers match these variants instead of
+/// reading the diagnostic text.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum RenderedThumbnailProblem {
+    /// The input is an animated PNG.
+    AnimatedInput,
+    /// The input encoding cannot be represented in a thumbnail entry.
+    UnsupportedFormat,
+    /// The image exceeds a resource or addressable-size limit.
+    ResourceLimit,
+    /// The caller-supplied raw image description is invalid.
+    InvalidInput,
+    /// The pipeline could not process data it had already validated.
+    InternalInvariant,
+}
+
 fn io_location(operation: IoOperation, path: Option<&Path>) -> String {
     path.map_or_else(
         || operation.description().to_owned(),
@@ -198,6 +218,8 @@ pub enum ThumbnailError {
     #[error("unsupported rendered thumbnail: {reason}")]
     #[non_exhaustive]
     UnsupportedRenderedThumbnail {
+        /// Typed problem kind.
+        problem: RenderedThumbnailProblem,
         /// Diagnostic reason.
         reason: &'static str,
     },
@@ -234,8 +256,11 @@ impl ThumbnailError {
         Self::InvalidMetadata { reason }
     }
 
-    pub(crate) const fn unsupported_rendered_thumbnail(reason: &'static str) -> Self {
-        Self::UnsupportedRenderedThumbnail { reason }
+    pub(crate) const fn unsupported_rendered_thumbnail(
+        problem: RenderedThumbnailProblem,
+        reason: &'static str,
+    ) -> Self {
+        Self::UnsupportedRenderedThumbnail { problem, reason }
     }
 
     pub(crate) const fn resource_limit_exceeded(reason: &'static str) -> Self {

@@ -81,6 +81,44 @@ fn thumbnailer_timeout_is_reported_without_installing_output() {
 }
 
 #[test]
+fn animated_output_is_reported_as_unsupported_png() {
+    let fixture = Fixture::new();
+    let input = fixture.write_png_input("photo.png");
+    let animated = fixture.write_file("animated.png", &animated_png());
+    let script = fixture.write_script(
+        "animated-thumbnailer",
+        &format!("#!/bin/sh\ncp \"{}\" \"$2\"\n", animated.display()),
+    );
+    fixture.write_thumbnailer(
+        "animated.thumbnailer",
+        &format!("{} %i %o %s", script.display()),
+        "image/png;",
+    );
+
+    let output = fixture
+        .command([
+            "--sandbox",
+            "off",
+            "--format",
+            "jsonl",
+            input.to_str().unwrap(),
+        ])
+        .code(1)
+        .get_output()
+        .stdout
+        .clone();
+    let records = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+
+    assert_eq!(records[0]["decision"], "failed");
+    assert_eq!(records[0]["reason"], "output-unsupported-png");
+    assert_eq!(records[0]["applied"], false);
+}
+
+#[test]
 fn required_sandbox_execution_failures_report_sandbox_applied() {
     let fixture = Fixture::new();
     fixture.write_script("bwrap", "#!/bin/sh\nexit 0\n");
@@ -151,6 +189,12 @@ impl Fixture {
         path
     }
 
+    fn write_file(&self, name: &str, content: &[u8]) -> std::path::PathBuf {
+        let path = self.root.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
     fn write_script(&self, name: &str, content: &str) -> std::path::PathBuf {
         let path = self.root.path().join(name);
         std::fs::write(&path, content).unwrap();
@@ -167,6 +211,19 @@ impl Fixture {
         )
         .unwrap();
     }
+}
+
+fn animated_png() -> Vec<u8> {
+    let mut output = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut output, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_animated(1, 0).unwrap();
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[255; 8]).unwrap();
+    }
+    output
 }
 
 fn rendered_png() -> Vec<u8> {

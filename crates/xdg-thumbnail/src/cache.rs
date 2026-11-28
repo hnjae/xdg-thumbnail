@@ -2009,6 +2009,11 @@ fn read_cache_entry_no_follow(path: &Path, operation: IoOperation) -> Result<Cac
     if !file_type.is_file() {
         return Ok(CacheEntryRead::Unreadable);
     }
+    let oversized =
+        u64::try_from(stat.st_size).map_or(true, |size| size > MAX_CACHE_ENTRY_BYTES as u64);
+    if oversized {
+        return Ok(CacheEntryRead::TooLarge);
+    }
 
     let mut file = File::from(fd);
     let mut bytes = Vec::new();

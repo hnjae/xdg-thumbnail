@@ -113,7 +113,8 @@ pub use cache::{
 };
 #[cfg(unix)]
 pub use error::{
-    CacheDirectoryProblem, CachePathProblem, CacheRootProblem, IoOperation, Result, ThumbnailError,
+    CacheDirectoryProblem, CachePathProblem, CacheRootProblem, IoOperation,
+    RenderedThumbnailProblem, Result, ThumbnailError,
 };
 #[cfg(unix)]
 pub use identity::{
