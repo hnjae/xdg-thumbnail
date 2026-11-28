@@ -228,12 +228,18 @@ fn unix_mtime_seconds_rejects_pre_epoch_times() {
             .as_u64(),
         7
     );
-    assert!(UnixMtimeSeconds::from_system_time(UNIX_EPOCH - Duration::from_secs(1)).is_err());
+    assert!(matches!(
+        UnixMtimeSeconds::from_system_time(UNIX_EPOCH - Duration::from_secs(1)),
+        Err(ThumbnailError::InvalidMetadata { .. })
+    ));
     assert_eq!(
         UnixMtimeSeconds::try_from_i64(7).unwrap(),
         UnixMtimeSeconds::new(7)
     );
-    assert!(UnixMtimeSeconds::try_from_i64(-1).is_err());
+    assert!(matches!(
+        UnixMtimeSeconds::try_from_i64(-1),
+        Err(ThumbnailError::InvalidMetadata { .. })
+    ));
 }
 
 #[test]
@@ -246,7 +252,10 @@ fn unix_mtime_seconds_supports_conventional_conversions() {
         UnixMtimeSeconds::try_from(UNIX_EPOCH + Duration::from_secs(11)).unwrap(),
         UnixMtimeSeconds::new(11)
     );
-    assert!(UnixMtimeSeconds::try_from(UNIX_EPOCH - Duration::from_secs(1)).is_err());
+    assert!(matches!(
+        UnixMtimeSeconds::try_from(UNIX_EPOCH - Duration::from_secs(1)),
+        Err(ThumbnailError::InvalidMetadata { .. })
+    ));
 }
 
 #[test]

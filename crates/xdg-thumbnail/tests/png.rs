@@ -91,9 +91,15 @@ fn metadata_typed_accessors_distinguish_invalid_syntax() {
     let parsed = ParsedThumbnailPng::parse(&png).unwrap();
 
     assert_eq!(parsed.metadata().thumb_mtime_lossy(), None);
-    assert!(parsed.metadata().try_thumb_mtime().is_err());
+    assert!(matches!(
+        parsed.metadata().try_thumb_mtime(),
+        Err(ThumbnailError::InvalidMetadata { .. })
+    ));
     assert_eq!(parsed.metadata().thumb_size_lossy(), None);
-    assert!(parsed.metadata().try_thumb_size().is_err());
+    assert!(matches!(
+        parsed.metadata().try_thumb_size(),
+        Err(ThumbnailError::InvalidMetadata { .. })
+    ));
 }
 
 #[test]
