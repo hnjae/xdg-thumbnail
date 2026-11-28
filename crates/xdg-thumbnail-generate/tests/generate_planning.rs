@@ -32,6 +32,18 @@ fn generates_completion_without_inputs() {
 }
 
 #[test]
+fn rejects_durations_that_are_not_ascii_integer_and_unit() {
+    Command::cargo_bin("xdg-thumbnail-generate")
+        .unwrap()
+        .args(["--timeout", "30д", "input.png"])
+        .assert()
+        .code(2)
+        .stderr(predicates::str::contains(
+            "duration must be a positive integer followed by s, m, h, or d",
+        ));
+}
+
+#[test]
 fn generates_manpage_without_inputs() {
     Command::cargo_bin("xdg-thumbnail-generate")
         .unwrap()

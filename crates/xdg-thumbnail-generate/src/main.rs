@@ -105,10 +105,8 @@ const SANDBOX_REQUIREMENT: &str = "default sandbox mode requires Linux bubblewra
 #[derive(Clone, Debug)]
 struct Thumbnailer {
     filename: String,
-    path: PathBuf,
     exec: Option<String>,
     mime_types: Vec<String>,
-    from_user_dir: bool,
     invalid_message: Option<String>,
 }
 
@@ -722,16 +720,16 @@ fn installation_error_reason(error: &ThumbnailError) -> &'static str {
 fn discover_thumbnailers() -> Discovery {
     let mut dirs = Vec::new();
     if let Some(data_home) = valid_data_home() {
-        dirs.push((data_home.join("thumbnailers"), true));
+        dirs.push(data_home.join("thumbnailers"));
     }
     for dir in data_dirs() {
-        dirs.push((dir.join("thumbnailers"), false));
+        dirs.push(dir.join("thumbnailers"));
     }
 
     let mut seen = HashSet::new();
     let mut thumbnailers = Vec::new();
     let mut warnings = Vec::new();
-    for (dir, from_user_dir) in dirs {
+    for dir in dirs {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -752,7 +750,7 @@ fn discover_thumbnailers() -> Discovery {
             if !seen.insert(filename.clone()) {
                 continue;
             }
-            match parse_thumbnailer(path, filename.clone(), from_user_dir) {
+            match parse_thumbnailer(&path, filename.clone()) {
                 Ok(Some(thumbnailer)) => thumbnailers.push(thumbnailer),
                 Ok(None) => {}
                 Err(message) => warnings.push(WarningRecord {
@@ -777,12 +775,8 @@ fn discover_thumbnailers() -> Discovery {
     }
 }
 
-fn parse_thumbnailer(
-    path: PathBuf,
-    filename: String,
-    from_user_dir: bool,
-) -> Result<Option<Thumbnailer>, String> {
-    let entry = freedesktop_entry_parser::parse_entry(&path).map_err(|error| error.to_string())?;
+fn parse_thumbnailer(path: &Path, filename: String) -> Result<Option<Thumbnailer>, String> {
+    let entry = freedesktop_entry_parser::parse_entry(path).map_err(|error| error.to_string())?;
     let section = entry
         .section("Thumbnailer Entry")
         .ok_or_else(|| "thumbnailer entry is missing [Thumbnailer Entry]".to_owned())?;
@@ -811,10 +805,8 @@ fn parse_thumbnailer(
     );
     Ok(Some(Thumbnailer {
         filename,
-        path,
         exec,
         mime_types,
-        from_user_dir,
         invalid_message,
     }))
 }
@@ -825,11 +817,6 @@ fn select_thumbnailer<'a>(
     mime_type: &str,
 ) -> Option<&'a Thumbnailer> {
     thumbnailers.iter().find(|thumbnailer| {
-        let _ = (
-            &thumbnailer.path,
-            &thumbnailer.exec,
-            thumbnailer.from_user_dir,
-        );
         thumbnailer.invalid_message.is_none()
             && thumbnailer.exec.is_some()
             && thumbnailer_matches_mime(thumbnailer, mime_db, mime_type)
@@ -1568,10 +1555,9 @@ fn path_bytes_b64(_path: &Path) -> Option<String> {
 }
 
 fn parse_duration(input: &str) -> Result<Duration, String> {
-    if input.len() < 2 {
-        return Err("duration must include a unit suffix".to_owned());
-    }
-    let (number, unit) = input.split_at(input.len() - 1);
+    let Some((number, unit)) = input.split_at_checked(input.len().saturating_sub(1)) else {
+        return Err("duration must be a positive integer followed by s, m, h, or d".to_owned());
+    };
     let value = number.parse::<u64>().map_err(|_error| {
         "duration must be a positive integer followed by s, m, h, or d".to_owned()
     })?;
