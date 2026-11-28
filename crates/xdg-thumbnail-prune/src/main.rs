@@ -141,14 +141,27 @@ enum ScopeArg {
     All,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum AgeBasisArg {
     #[value(name = "atime")]
-    #[serde(rename = "atime")]
     AccessTime,
     #[value(name = "mtime")]
-    #[serde(rename = "mtime")]
     ModificationTime,
+}
+
+impl AgeBasisArg {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::AccessTime => "atime",
+            Self::ModificationTime => "mtime",
+        }
+    }
+}
+
+impl Serialize for AgeBasisArg {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -172,8 +185,7 @@ struct Summary {
     timestamp_preservation_unavailable: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum UriClass {
     LocalStableFile,
     LocalRemovableOrPortal,
@@ -194,8 +206,13 @@ impl UriClass {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+impl Serialize for UriClass {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Decision {
     Keep,
     Delete,
@@ -211,6 +228,12 @@ impl Decision {
             Self::Stale => "stale",
             Self::Skip => "skip",
         }
+    }
+}
+
+impl Serialize for Decision {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -750,7 +773,7 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
                 record.decision.as_str(),
                 record.applied,
                 record.reason.unwrap_or("none"),
-                age_basis_name(record.age_basis),
+                record.age_basis.as_str(),
                 timestamp,
                 record.access_time_preservation,
                 error
@@ -764,7 +787,7 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
                 record.decision.as_str(),
                 record.applied,
                 record.reason.unwrap_or("none"),
-                age_basis_name(record.age_basis),
+                record.age_basis.as_str(),
                 error
             );
         }
@@ -777,7 +800,7 @@ fn write_human(records: &[EntryRecord], summary: &Summary, age_basis: AgeBasisAr
         summary.deleted,
         summary.skipped,
         summary.errors,
-        age_basis_name(age_basis),
+        age_basis.as_str(),
         summary.timestamp_unavailable,
         summary.timestamp_unreliable,
         summary.timestamp_preservation_unavailable
@@ -936,13 +959,6 @@ const fn selected_timestamp(
     match basis {
         AgeBasisArg::AccessTime => entry.timestamps().accessed_at(),
         AgeBasisArg::ModificationTime => entry.timestamps().modified_at(),
-    }
-}
-
-const fn age_basis_name(age_basis: AgeBasisArg) -> &'static str {
-    match age_basis {
-        AgeBasisArg::AccessTime => "atime",
-        AgeBasisArg::ModificationTime => "mtime",
     }
 }
 
