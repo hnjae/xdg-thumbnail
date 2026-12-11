@@ -5,8 +5,8 @@
   description = "Freedesktop thumbnail cache tools and library";
 
   inputs = {
+    nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0"; # latest stable
     crane.url = "https://flakehub.com/f/ipetkov/crane/*"; # follow latest release
-    nixpkgs.url = "https://flakehub.com/f/DeterminateSystems/nixpkgs-weekly/0.1";
   };
 
   outputs =
