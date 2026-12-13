@@ -171,6 +171,7 @@
 
           devShells.default = craneLib.devShell {
             packages = with pkgs; [
+              actionlint
               cargo-audit
               cargo-nextest
               cargo-watch
